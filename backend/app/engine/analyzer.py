@@ -6,6 +6,7 @@ from typing import Any
 
 import networkx as nx
 
+from app.engine.compliance import detect_toxic_combinations, map_mitre_findings
 from app.engine.graph_builder import build_identity_graph
 from app.engine.remediation import generate_policy_diff
 from app.engine.risk_model import score_nodes_and_principals
@@ -17,6 +18,7 @@ from app.models import (
     ChokePoint,
     GraphEdge,
     GraphNode,
+    OptimalRemediationSet,
     PolicyDiff,
     RemediationSimResult,
     Severity,
@@ -147,12 +149,67 @@ def compute_choke_points(
     return choke_points
 
 
+def compute_optimal_remediation_set(
+    attack_paths: list[AttackPath],
+    edges_map: dict[str, GraphEdge],
+) -> OptimalRemediationSet:
+    """Greedy minimum-cut set cover to eliminate the maximum attack paths with fewest edges."""
+    total_paths = len(attack_paths)
+    if total_paths == 0:
+        return OptimalRemediationSet(
+            edge_ids=[],
+            paths_eliminated=0,
+            total_paths=0,
+            reduction_pct=100.0,
+            summary="No active attack paths detected.",
+        )
+
+    uncovered = set(range(total_paths))
+    chosen: list[str] = []
+
+    # Map each remediable edge to the set of path indices it breaks
+    edge_to_paths: dict[str, set[int]] = {}
+    for idx, path in enumerate(attack_paths):
+        for eid in path.edge_ids:
+            edge = edges_map.get(eid)
+            if edge and edge.remediable:
+                edge_to_paths.setdefault(eid, set()).add(idx)
+
+    while uncovered and edge_to_paths:
+        best_edge = max(
+            edge_to_paths.keys(),
+            key=lambda eid: len(edge_to_paths[eid] & uncovered),
+        )
+        newly_covered = edge_to_paths[best_edge] & uncovered
+        if not newly_covered:
+            break
+        chosen.append(best_edge)
+        uncovered -= newly_covered
+        del edge_to_paths[best_edge]
+
+    eliminated = total_paths - len(uncovered)
+    reduction = round((eliminated / total_paths) * 100.0, 1)
+    return OptimalRemediationSet(
+        edge_ids=chosen,
+        paths_eliminated=eliminated,
+        total_paths=total_paths,
+        reduction_pct=reduction,
+        summary=(
+            f"Minimum-cut remediation of {len(chosen)} edge(s) eliminates "
+            f"{eliminated}/{total_paths} paths ({reduction}%)."
+        ),
+    )
+
+
 def analyze_environment(env: dict[str, Any]) -> AnalysisReport:
     """Run full attack-path, ML risk, and choke-point analysis on an environment."""
     graph, nodes_map, edges_map = build_identity_graph(env)
     nodes_map, principal_risks = score_nodes_and_principals(graph, nodes_map, edges_map)
     attack_paths = find_attack_paths(graph, nodes_map, edges_map)
     choke_points = compute_choke_points(attack_paths, edges_map, nodes_map)
+    mitre_findings = map_mitre_findings(attack_paths, edges_map)
+    toxic_combinations = detect_toxic_combinations(attack_paths, nodes_map, edges_map)
+    optimal_remediation = compute_optimal_remediation_set(attack_paths, edges_map)
 
     crown_jewels = [n for n in nodes_map.values() if n.is_crown_jewel]
     exposed_cj_ids = {p.target_node for p in attack_paths}
@@ -185,6 +242,9 @@ def analyze_environment(env: dict[str, Any]) -> AnalysisReport:
         attack_paths=attack_paths,
         choke_points=choke_points,
         principal_risks=principal_risks,
+        mitre_findings=mitre_findings,
+        toxic_combinations=toxic_combinations,
+        optimal_remediation=optimal_remediation,
     )
 
 

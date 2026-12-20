@@ -99,9 +99,41 @@ class PrincipalRisk(BaseModel):
     provider: Provider
     privilege_score: float
     anomaly_score: float
+    pagerank_score: float = 0.0
     blast_radius_count: int
     reachable_crown_jewels: int
     risk_factors: list[str]
+
+
+class MitreFinding(BaseModel):
+    """MITRE ATT&CK for Cloud/Containers & CIS Benchmark mapping."""
+
+    technique_id: str
+    technique_name: str
+    tactic: str
+    cis_control: str
+    edge_count: int
+
+
+class ToxicCombination(BaseModel):
+    """Multi-factor toxic combination exposing a crown jewel."""
+
+    id: str
+    title: str
+    severity: Severity
+    risk_score: float
+    factors: list[str]
+    affected_path_id: str
+
+
+class OptimalRemediationSet(BaseModel):
+    """Minimum-cut greedy set-cover remediation bundle for 100% isolation."""
+
+    edge_ids: list[str]
+    paths_eliminated: int
+    total_paths: int
+    reduction_pct: float
+    summary: str
 
 
 class AnalysisSummary(BaseModel):
@@ -129,6 +161,16 @@ class AnalysisReport(BaseModel):
     attack_paths: list[AttackPath]
     choke_points: list[ChokePoint]
     principal_risks: list[PrincipalRisk]
+    mitre_findings: list[MitreFinding] = Field(default_factory=list)
+    toxic_combinations: list[ToxicCombination] = Field(default_factory=list)
+    optimal_remediation: OptimalRemediationSet | None = None
+
+
+class IaCIngestRequest(BaseModel):
+    """Request to compile Terraform JSON or Kubernetes RBAC YAML into an AnalysisReport."""
+
+    format: Literal["terraform_json", "k8s_yaml"]
+    content: str
 
 
 class ScenarioInfo(BaseModel):

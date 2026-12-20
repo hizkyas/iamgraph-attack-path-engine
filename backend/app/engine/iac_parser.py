@@ -464,3 +464,126 @@ def parse_k8s_yaml(yaml_text: str) -> dict[str, Any]:
         "nodes": list(nodes.values()),
         "edges": edges,
     }
+
+
+def parse_aws_gaad_json(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compile `aws iam get-account-authorization-details` JSON into an IAMGraph environment."""
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, Any]] = []
+    edge_idx = 1
+
+    policy_docs: dict[str, dict[str, Any]] = {}
+    for pol in payload.get("Policies") or []:
+        arn = pol.get("Arn", pol.get("PolicyName", ""))
+        for ver in pol.get("PolicyVersionList") or []:
+            if ver.get("IsDefaultVersion", True):
+                policy_docs[arn] = _parse_policy_doc(ver.get("Document"))
+                break
+
+    def _wire_statements(src_id: str, statements: list[dict[str, Any]]) -> None:
+        nonlocal edge_idx
+        for stmt in statements:
+            if stmt.get("Effect") != "Allow":
+                continue
+            actions = stmt.get("Action", [])
+            if isinstance(actions, str):
+                actions = [actions]
+            is_wild = stmt.get("Resource") == "*" or any("*" in str(a) for a in actions)
+            if any(a in ESCALATION_ACTIONS or a.endswith(":*") for a in actions):
+                cj_id = "aws-cj-account-admin"
+                _ensure_node(
+                    nodes,
+                    cj_id,
+                    "AWS Account Crown Jewels",
+                    "crown_jewel",
+                    "aws",
+                    3,
+                    is_crown_jewel=True,
+                )
+                edges.append(
+                    {
+                        "id": f"gaad-e{edge_idx}",
+                        "source": src_id,
+                        "target": cj_id,
+                        "relation": "IAM_POLICY_ESCALATION",
+                        "weight": 0.9,
+                        "actions": actions[:5],
+                        "mfa_required": False,
+                        "wildcard": is_wild,
+                        "cross_account": False,
+                        "remediable": True,
+                    }
+                )
+                edge_idx += 1
+
+    for user in payload.get("UserDetailList") or []:
+        uname = user.get("UserName", "iam-user")
+        uid = f"user-{_slug(uname)}"
+        _ensure_node(nodes, uid, uname, "entry_point", "aws", 0, is_entry_point=True)
+        for inline in user.get("UserPolicyList") or []:
+            _wire_statements(uid, _parse_policy_doc(inline.get("PolicyDocument")).get("Statement", []))
+        for attached in user.get("AttachedManagedPolicies") or []:
+            doc = policy_docs.get(attached.get("PolicyArn", ""), {})
+            _wire_statements(uid, doc.get("Statement", []))
+
+    for role in payload.get("RoleDetailList") or []:
+        rname = role.get("RoleName", "iam-role")
+        rid = f"role-{_slug(rname)}"
+        _ensure_node(nodes, rid, rname, "iam_role", "aws", 1)
+        trust = _parse_policy_doc(role.get("AssumeRolePolicyDocument"))
+        for stmt in trust.get("Statement", []):
+            if stmt.get("Effect") != "Allow":
+                continue
+            principal = stmt.get("Principal") or {}
+            p_str = json.dumps(principal)
+            pid = f"entry-{_slug(rname)}-trust"
+            _ensure_node(
+                nodes,
+                pid,
+                f"Trust:{rname}",
+                "entry_point",
+                "aws",
+                0,
+                is_entry_point=True,
+            )
+            edges.append(
+                {
+                    "id": f"gaad-e{edge_idx}",
+                    "source": pid,
+                    "target": rid,
+                    "relation": "ASSUME_ROLE_TRUST",
+                    "weight": 1.1,
+                    "actions": ["sts:AssumeRole"],
+                    "mfa_required": "MultiFactorAuthPresent" in json.dumps(stmt.get("Condition") or {}),
+                    "wildcard": "*" in p_str,
+                    "cross_account": "arn:aws:iam::" in p_str,
+                    "remediable": True,
+                }
+            )
+            edge_idx += 1
+
+        for inline in role.get("RolePolicyList") or []:
+            _wire_statements(rid, _parse_policy_doc(inline.get("PolicyDocument")).get("Statement", []))
+        for attached in role.get("AttachedManagedPolicies") or []:
+            doc = policy_docs.get(attached.get("PolicyArn", ""), {})
+            _wire_statements(rid, doc.get("Statement", []))
+
+    return {
+        "id": "aws-gaad-snapshot",
+        "name": "AWS Account Authorization Snapshot",
+        "description": "Compiled from `aws iam get-account-authorization-details` JSON.",
+        "provider": "aws",
+        "nodes": list(nodes.values()),
+        "edges": edges,
+    }
+
+
+def parse_kubectl_json(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compile `kubectl get ... -o json` List into an IAMGraph environment."""
+    items = payload.get("items") if isinstance(payload.get("items"), list) else [payload]
+    yaml_docs = "\n---\n".join(yaml.safe_dump(item, sort_keys=False) for item in items if isinstance(item, dict))
+    env = parse_k8s_yaml(yaml_docs)
+    env["id"] = "kubectl-snapshot"
+    env["name"] = "Kubernetes Live kubectl Snapshot"
+    env["description"] = "Compiled from `kubectl get -o json` cluster RBAC export."
+    return env

@@ -1,0 +1,123 @@
+export type Provider = "aws" | "kubernetes" | "hybrid";
+export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+
+export interface GraphNode {
+  id: string;
+  label: string;
+  kind: string;
+  provider: Provider;
+  tier: number;
+  privilege_score: number;
+  anomaly_score: number;
+  is_entry_point: boolean;
+  is_crown_jewel: boolean;
+  metadata: Record<string, unknown>;
+}
+
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string;
+  weight: number;
+  actions: string[];
+  mfa_required: boolean;
+  wildcard: boolean;
+  cross_account: boolean;
+  remediable: boolean;
+}
+
+export interface AttackPath {
+  id: string;
+  entry_node: string;
+  target_node: string;
+  hops: number;
+  node_ids: string[];
+  edge_ids: string[];
+  total_weight: number;
+  risk_score: number;
+  severity: Severity;
+  techniques: string[];
+}
+
+export interface ChokePoint {
+  edge_id: string;
+  source: string;
+  target: string;
+  relation: string;
+  paths_broken: number;
+  total_paths: number;
+  reduction_pct: number;
+  remediation_title: string;
+  remediation_summary: string;
+}
+
+export interface PolicyDiff {
+  edge_id: string;
+  format: "iam_json" | "k8s_yaml";
+  title: string;
+  before: string;
+  after: string;
+  explanation: string;
+}
+
+export interface PrincipalRisk {
+  node_id: string;
+  label: string;
+  kind: string;
+  provider: Provider;
+  privilege_score: number;
+  anomaly_score: number;
+  blast_radius_count: number;
+  reachable_crown_jewels: number;
+  risk_factors: string[];
+}
+
+export interface AnalysisSummary {
+  total_nodes: number;
+  total_edges: number;
+  attack_paths_count: number;
+  critical_paths_count: number;
+  crown_jewels_exposed: number;
+  total_crown_jewels: number;
+  top_choke_point_reduction_pct: number;
+  mean_risk_score: number;
+}
+
+export interface AnalysisReport {
+  scenario_id: string;
+  scenario_name: string;
+  description: string;
+  summary: AnalysisSummary;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  attack_paths: AttackPath[];
+  choke_points: ChokePoint[];
+  principal_risks: PrincipalRisk[];
+}
+
+export interface ScenarioInfo {
+  id: string;
+  name: string;
+  description: string;
+  provider: Provider;
+  highlights: string[];
+}
+
+export interface BlastRadiusResult {
+  compromised_node: string;
+  reachable_nodes: string[];
+  reachable_crown_jewels: string[];
+  blast_radius_score: number;
+  paths_from_node: AttackPath[];
+}
+
+export interface RemediationSimResult {
+  removed_edge_ids: string[];
+  original_paths_count: number;
+  remaining_paths_count: number;
+  reduction_pct: number;
+  remaining_crown_jewels_exposed: number;
+  remaining_attack_paths: AttackPath[];
+  policy_diffs: PolicyDiff[];
+}

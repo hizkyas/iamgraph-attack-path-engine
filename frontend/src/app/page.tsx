@@ -1,0 +1,503 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  GitBranch,
+  Layers,
+  Network,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Target,
+  Zap,
+} from "lucide-react";
+import { AttackGraphCanvas } from "@/components/AttackGraphCanvas";
+import { RiskCharts } from "@/components/RiskCharts";
+import {
+  analyzeScenario,
+  fetchScenarios,
+  simulateBlastRadius,
+  simulateRemediation,
+} from "@/lib/api";
+import type {
+  AnalysisReport,
+  BlastRadiusResult,
+  RemediationSimResult,
+  ScenarioInfo,
+} from "@/lib/types";
+
+const SEVERITY_STYLES: Record<string, string> = {
+  CRITICAL: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+  HIGH: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+  MEDIUM: "border-cyan-500/40 bg-cyan-500/15 text-cyan-300",
+  LOW: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+};
+
+export default function IAMGraphDashboard() {
+  const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string>("prod-aws-eks-breach");
+  const [report, setReport] = useState<AnalysisReport | null>(null);
+  const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [blastResult, setBlastResult] = useState<BlastRadiusResult | null>(null);
+  const [removedEdgeIds, setRemovedEdgeIds] = useState<string[]>([]);
+  const [remediationResult, setRemediationResult] = useState<RemediationSimResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchScenarios()
+      .then((list) => setScenarios(list))
+      .catch(() => {
+        /* fallback handled by analyze call */
+      });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    setRemovedEdgeIds([]);
+    setRemediationResult(null);
+    setBlastResult(null);
+    setSelectedNodeId(null);
+
+    analyzeScenario(selectedScenarioId)
+      .then((res) => {
+        if (!active) return;
+        setReport(res);
+        setSelectedPathId(res.attack_paths[0]?.id ?? null);
+      })
+      .catch((err: Error) => {
+        if (!active) return;
+        setError(err.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedScenarioId]);
+
+  const handleNodeSelect = async (nodeId: string) => {
+    setSelectedNodeId(nodeId);
+    try {
+      const res = await simulateBlastRadius(nodeId, selectedScenarioId);
+      setBlastResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Blast radius simulation failed");
+    }
+  };
+
+  const handleToggleChokePoint = async (edgeId: string) => {
+    const next = removedEdgeIds.includes(edgeId)
+      ? removedEdgeIds.filter((id) => id !== edgeId)
+      : [...removedEdgeIds, edgeId];
+    setRemovedEdgeIds(next);
+
+    if (next.length === 0) {
+      setRemediationResult(null);
+      return;
+    }
+
+    try {
+      const sim = await simulateRemediation(next, selectedScenarioId);
+      setRemediationResult(sim);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Remediation simulation failed");
+    }
+  };
+
+  const displayedPaths = remediationResult
+    ? remediationResult.remaining_attack_paths
+    : (report?.attack_paths ?? []);
+
+  const activePath = useMemo(() => {
+    if (!displayedPaths.length) return null;
+    return displayedPaths.find((p) => p.id === selectedPathId) ?? displayedPaths[0];
+  }, [displayedPaths, selectedPathId]);
+
+  const blastNodeSet = useMemo(() => {
+    if (!blastResult) return new Set<string>();
+    return new Set([blastResult.compromised_node, ...blastResult.reachable_nodes]);
+  }, [blastResult]);
+
+  const removedEdgeSet = useMemo(() => new Set(removedEdgeIds), [removedEdgeIds]);
+
+  const nodeLabelMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const n of report?.nodes ?? []) {
+      map[n.id] = n.label;
+    }
+    return map;
+  }, [report]);
+
+  return (
+    <div className="min-h-screen bg-[#070b14] text-slate-100">
+      {/* Top Header */}
+      <header className="border-b border-slate-800/80 bg-[#0b1220]/90 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
+              <Network className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-bold tracking-tight text-white">IAMGraph</h1>
+                <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-medium text-cyan-300">
+                  CNAPP / CIEM Engine
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                AWS IAM &amp; Kubernetes RBAC Attack-Path Analyzer · Blast Radius &amp; Choke-Point Remediation
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(scenarios.length > 0
+              ? scenarios
+              : [
+                  { id: "prod-aws-eks-breach", name: "AWS + EKS Hybrid", provider: "hybrid" },
+                  { id: "cross-account-saas", name: "Cross-Account SaaS", provider: "aws" },
+                  { id: "k8s-pod-escape", name: "K8s Pod Escape", provider: "kubernetes" },
+                ]
+            ).map((sc) => {
+              const active = sc.id === selectedScenarioId;
+              return (
+                <button
+                  key={sc.id}
+                  onClick={() => setSelectedScenarioId(sc.id)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                    active
+                      ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                      : "border-slate-700/80 bg-slate-900/70 text-slate-300 hover:border-slate-600 hover:text-white"
+                  }`}
+                >
+                  {sc.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+        {error && (
+          <div className="flex items-center justify-between rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-rose-400" />
+              <span>
+                Backend connection notice: {error}. Ensure FastAPI is running on port 8000.
+              </span>
+            </div>
+            <button
+              onClick={() => setSelectedScenarioId((s) => s)}
+              className="flex items-center gap-1 rounded-md border border-rose-400/40 px-2.5 py-1 text-xs hover:bg-rose-500/20"
+            >
+              <RefreshCw className="h-3 w-3" /> Retry
+            </button>
+          </div>
+        )}
+
+        {/* KPI Cards */}
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-800/80 bg-[#0b1220] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Active Attack Paths</span>
+              <ShieldAlert className="h-4 w-4 text-rose-400" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-bold text-white">
+                {remediationResult
+                  ? remediationResult.remaining_paths_count
+                  : (report?.summary.attack_paths_count ?? "—")}
+              </span>
+              {remediationResult && (
+                <span className="text-xs font-semibold text-emerald-400">
+                  (-{remediationResult.reduction_pct}%)
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              {report?.summary.critical_paths_count ?? 0} critical multi-hop chains
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800/80 bg-[#0b1220] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Crown Jewels Exposed</span>
+              <Target className="h-4 w-4 text-amber-400" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-white">
+              {remediationResult
+                ? remediationResult.remaining_crown_jewels_exposed
+                : (report?.summary.crown_jewels_exposed ?? "—")}{" "}
+              <span className="text-sm font-normal text-slate-400">
+                / {report?.summary.total_crown_jewels ?? "—"}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">Databases, KMS keys &amp; signing secrets</p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800/80 bg-[#0b1220] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Top Choke-Point Impact</span>
+              <Zap className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-emerald-400">
+              {report ? `${report.summary.top_choke_point_reduction_pct}%` : "—"}
+            </div>
+            <p className="mt-1 text-xs text-slate-400">Single-policy path elimination potential</p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800/80 bg-[#0b1220] p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Mean Principal Risk</span>
+              <Activity className="h-4 w-4 text-cyan-400" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-white">
+              {report ? report.summary.mean_risk_score : "—"}
+              <span className="text-sm font-normal text-slate-400"> / 100</span>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Graph centrality + IsolationForest anomaly
+            </p>
+          </div>
+        </section>
+
+        {/* Interactive Graph & Attack Path List */}
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="space-y-3 rounded-xl border border-slate-800/80 bg-[#0b1220] p-4 lg:col-span-8">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <GitBranch className="h-4 w-4 text-cyan-400" />
+                  {report?.scenario_name ?? "Identity Attack Graph"}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Click any node to simulate its compromise blast radius. Red edges show the selected attack path; green dashed edges are remediated.
+                </p>
+              </div>
+              {removedEdgeIds.length > 0 && (
+                <button
+                  onClick={() => {
+                    setRemovedEdgeIds([]);
+                    setRemediationResult(null);
+                  }}
+                  className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  Reset {removedEdgeIds.length} Remediation(s)
+                </button>
+              )}
+            </div>
+
+            {loading || !report ? (
+              <div className="flex h-[390px] items-center justify-center rounded-xl border border-slate-800/60 bg-[#070b14] text-sm text-slate-400">
+                Building identity graph &amp; running attack-path analysis...
+              </div>
+            ) : (
+              <AttackGraphCanvas
+                nodes={report.nodes}
+                edges={report.edges}
+                activePath={activePath}
+                blastNodeIds={blastNodeSet}
+                selectedNodeId={selectedNodeId}
+                removedEdgeIds={removedEdgeSet}
+                onSelectNode={handleNodeSelect}
+              />
+            )}
+          </div>
+
+          {/* Attack Paths Explorer */}
+          <div className="flex flex-col rounded-xl border border-slate-800/80 bg-[#0b1220] p-4 lg:col-span-4">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Layers className="h-4 w-4 text-rose-400" />
+              Discovered Attack Paths ({displayedPaths.length})
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Ranked by hop count, wildcard permissions, and missing MFA.
+            </p>
+
+            <div className="mt-3 max-h-[360px] space-y-2.5 overflow-y-auto pr-1">
+              {displayedPaths.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-6 text-center">
+                  <ShieldCheck className="h-8 w-8 text-emerald-400" />
+                  <p className="mt-2 text-sm font-semibold text-emerald-200">
+                    All Attack Paths Eliminated
+                  </p>
+                  <p className="mt-1 text-xs text-emerald-300/80">
+                    Selected choke-point remediations sever every route to crown jewels.
+                  </p>
+                </div>
+              ) : (
+                displayedPaths.map((path) => {
+                  const isActive = activePath?.id === path.id;
+                  return (
+                    <button
+                      key={path.id}
+                      onClick={() => setSelectedPathId(path.id)}
+                      className={`w-full rounded-lg border p-3 text-left transition ${
+                        isActive
+                          ? "border-rose-500/60 bg-rose-500/10"
+                          : "border-slate-800 bg-[#070b14] hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                            SEVERITY_STYLES[path.severity]
+                          }`}
+                        >
+                          {path.severity} · {path.risk_score}
+                        </span>
+                        <span className="text-[11px] text-slate-400">{path.hops} hops</span>
+                      </div>
+                      <p className="mt-2 text-xs font-medium text-slate-200">
+                        {path.node_ids.map((nid) => nodeLabelMap[nid] ?? nid).join(" → ")}
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        {path.techniques.join(" · ")}
+                      </p>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Choke-Point Remediation & Blast Radius */}
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Choke Points */}
+          <div className="rounded-xl border border-slate-800/80 bg-[#0b1220] p-4 lg:col-span-6">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+              Choke-Point Remediation Simulator
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Toggle high-centrality edges to simulate least-privilege fixes and generate IAM/RBAC policy diffs.
+            </p>
+
+            <div className="mt-3 space-y-2.5">
+              {(report?.choke_points ?? []).slice(0, 5).map((cp) => {
+                const applied = removedEdgeIds.includes(cp.edge_id);
+                return (
+                  <div
+                    key={cp.edge_id}
+                    className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${
+                      applied
+                        ? "border-emerald-500/50 bg-emerald-500/10"
+                        : "border-slate-800 bg-[#070b14]"
+                    }`}
+                  >
+                    <div>
+                      <p className="text-xs font-semibold text-slate-100">
+                        {cp.remediation_title}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        {cp.remediation_summary}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => handleToggleChokePoint(cp.edge_id)}
+                      className={`shrink-0 rounded-md border px-3 py-1.5 text-xs font-semibold transition ${
+                        applied
+                          ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
+                          : "border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25"
+                      }`}
+                    >
+                      {applied ? "Applied ✓" : `Fix (-${cp.reduction_pct}%)`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Blast Radius & ML Risk Chart */}
+          <div className="space-y-4 rounded-xl border border-slate-800/80 bg-[#0b1220] p-4 lg:col-span-6">
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                ML Principal Privilege &amp; IsolationForest Anomaly Scores
+              </h2>
+              <p className="text-xs text-slate-400">
+                Combines graph betweenness centrality, crown-jewel reachability, and unsupervised anomaly detection.
+              </p>
+            </div>
+
+            {report && <RiskCharts principals={report.principal_risks} />}
+
+            {blastResult && (
+              <div className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-cyan-200">
+                    Blast Radius: {nodeLabelMap[blastResult.compromised_node] ?? blastResult.compromised_node}
+                  </span>
+                  <span className="rounded bg-cyan-500/20 px-2 py-0.5 text-xs font-bold text-cyan-200">
+                    Score {blastResult.blast_radius_score} / 100
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-300">
+                  Reaches {blastResult.reachable_nodes.length} downstream nodes and{" "}
+                  {blastResult.reachable_crown_jewels.length} crown jewel(s):{" "}
+                  {blastResult.reachable_crown_jewels
+                    .map((id) => nodeLabelMap[id] ?? id)
+                    .join(", ") || "None"}
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Policy Diff Viewer */}
+        {remediationResult && remediationResult.policy_diffs.length > 0 && (
+          <section className="rounded-xl border border-slate-800/80 bg-[#0b1220] p-4">
+            <h2 className="text-sm font-semibold text-white">
+              Generated Least-Privilege Policy Diffs ({remediationResult.policy_diffs.length})
+            </h2>
+            <div className="mt-3 space-y-4">
+              {remediationResult.policy_diffs.map((diff) => (
+                <div
+                  key={diff.edge_id}
+                  className="rounded-lg border border-slate-800 bg-[#070b14] p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-emerald-300">{diff.title}</h3>
+                    <span className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-300">
+                      {diff.format}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">{diff.explanation}</p>
+                  <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div>
+                      <div className="mb-1 text-[11px] font-semibold text-rose-300">
+                        Before (Over-Privileged)
+                      </div>
+                      <pre className="max-h-56 overflow-auto rounded-lg border border-rose-500/20 bg-rose-950/20 p-3 text-[11px] text-rose-100">
+                        {diff.before}
+                      </pre>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-[11px] font-semibold text-emerald-300">
+                        After (Least-Privilege Guardrail)
+                      </div>
+                      <pre className="max-h-56 overflow-auto rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 text-[11px] text-emerald-100">
+                        {diff.after}
+                      </pre>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}

@@ -48,12 +48,29 @@ def generate_policy_diff(
             },
             "automountServiceAccountToken": False,
         }
+        rego = (
+            "package kubernetes.admission\n\n"
+            f"deny[msg] {{\n"
+            f"  input.request.kind.kind == \"{'ClusterRoleBinding' if 'CLUSTER' in edge.relation else 'RoleBinding'}\"\n"
+            f"  input.request.object.roleRef.name == \"{target_node.label}\"\n"
+            f"  msg := \"IAMGraph: Broad RBAC binding to {target_node.label} is blocked\"\n"
+            "}"
+        )
+        tf_hcl = (
+            f'resource "kubernetes_role_binding" "least_priv_{source_node.id.replace("-", "_")}" {{\n'
+            f'  metadata {{\n    name      = "least-priv-{source_node.id}"\n    namespace = "prod"\n  }}\n'
+            f'  role_ref {{\n    api_group = "rbac.authorization.k8s.io"\n    kind      = "Role"\n    name      = "scoped-configmap-reader"\n  }}\n'
+            f'  subject {{\n    kind      = "ServiceAccount"\n    name      = "{source_node.label}"\n    namespace = "prod"\n  }}\n'
+            "}"
+        )
         return PolicyDiff(
             edge_id=edge.id,
             format="k8s_yaml",
             title=f"Restrict K8s RBAC: {source_node.label} -> {target_node.label}",
             before=yaml.safe_dump(before_doc, sort_keys=False),
             after=yaml.safe_dump(after_doc, sort_keys=False),
+            terraform_hcl=tf_hcl,
+            opa_rego=rego,
             explanation=(
                 f"Replaces broad {edge.relation} binding ({', '.join(edge.actions)}) with a "
                 f"namespace-scoped Role and disables automatic ServiceAccount token mounting."
@@ -116,11 +133,30 @@ def generate_policy_diff(
             f"and requires a verified PrincipalTag boundary to prevent lateral escalation."
         )
 
+    after_json = json.dumps(after_iam, indent=2)
+    tf_hcl = (
+        f'resource "aws_iam_role_policy" "guardrail_{edge.id.replace("-", "_")}" {{\n'
+        f'  name   = "iamgraph-least-priv-{edge.id}"\n'
+        f'  role   = "{source_node.label}"\n'
+        f'  policy = <<EOF\n{after_json}\nEOF\n'
+        "}"
+    )
+    opa_rego = (
+        "package terraform.aws.iam\n\n"
+        "deny[msg] {\n"
+        '  resource := input.resource_changes[_]\n'
+        '  resource.type == "aws_iam_policy"\n'
+        f'  contains(resource.change.after.policy, "\\"*\\"")\n'
+        f'  msg := "IAMGraph: Wildcard policy on {source_node.label} violates least privilege"\n'
+        "}"
+    )
     return PolicyDiff(
         edge_id=edge.id,
         format="iam_json",
         title=f"Least-Privilege IAM: {source_node.label} -> {target_node.label}",
         before=json.dumps(before_iam, indent=2),
-        after=json.dumps(after_iam, indent=2),
+        after=after_json,
+        terraform_hcl=tf_hcl,
+        opa_rego=opa_rego,
         explanation=explanation,
     )

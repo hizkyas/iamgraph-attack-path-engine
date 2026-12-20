@@ -419,3 +419,76 @@ roleRef:
     assert exit_code == 2
     assert sarif_out.exists()
     assert json.loads(sarif_out.read_text(encoding="utf-8"))["version"] == "2.1.0"
+
+
+def test_dijkstra_breach_security_zones_and_multi_breach() -> None:
+    report = client.post("/api/v1/analyze", json={"scenario_id": "prod-aws-eks-breach"}).json()
+    assert report["most_likely_breach"] is not None
+    assert 0.0 < report["most_likely_breach"]["joint_probability"] <= 1.0
+    assert len(report["security_zones"]) >= 1
+    assert all(0.0 <= p["compromise_probability"] <= 1.0 for p in report["attack_paths"])
+
+    breach = client.post(
+        "/api/v1/simulate/breach",
+        json={
+            "scenario_id": "prod-aws-eks-breach",
+            "compromised_node_ids": ["ci-deployer-role", "dev-lambda-role"],
+        },
+    )
+    assert breach.status_code == 200
+    bdata = breach.json()
+    assert bdata["combined_blast_score"] > 50.0
+    assert len(bdata["reachable_crown_jewels"]) >= 2
+
+
+def test_native_terraform_hcl_ingestion() -> None:
+    tf_hcl = '''
+resource "aws_iam_role" "ci_deployer" {
+  name = "hcl-ci-deployer"
+  assume_role_policy = <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Federated": "token.actions.githubusercontent.com" },
+      "Action": "sts:AssumeRoleWithWebIdentity"
+    }
+  ]
+}
+EOF
+}
+
+resource "aws_iam_policy" "hcl_admin" {
+  name = "hcl-broad-policy"
+  policy = <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["iam:PassRole", "rds:*"],
+      "Resource": "*"
+    }
+  ]
+}
+EOF
+}
+
+resource "aws_iam_role_policy_attachment" "attach" {
+  role       = "hcl-ci-deployer"
+  policy_arn = "hcl-broad-policy"
+}
+
+resource "aws_db_instance" "prod_db" {
+  identifier = "hcl-prod-postgres"
+}
+'''
+    resp = client.post(
+        "/api/v1/ingest/iac",
+        json={"format": "terraform_hcl", "content": tf_hcl},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["scenario_id"] == "iac-terraform-hcl-scan"
+    assert data["summary"]["attack_paths_count"] >= 1

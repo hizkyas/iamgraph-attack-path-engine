@@ -592,12 +592,14 @@ def parse_kubectl_json(payload: dict[str, Any]) -> dict[str, Any]:
 
 def parse_terraform_hcl(hcl_text: str) -> dict[str, Any]:
     """Compile raw Terraform `.tf` HCL blocks into an IAMGraph environment."""
-    block_re = re.compile(
-        r'resource\s+"([^"]+)"\s+"([^"]+)"\s*\{(.*?)\n\}',
-        re.DOTALL,
-    )
+    chunks = re.split(r'(?=^resource\s+"[^"]+"\s+"[^"]+"\s*\{)', hcl_text.strip(), flags=re.MULTILINE)
+    header_re = re.compile(r'^resource\s+"([^"]+)"\s+"([^"]+)"\s*\{(.*)', re.DOTALL)
     resources: list[dict[str, Any]] = []
-    for rtype, rname, body in block_re.findall(hcl_text):
+    for chunk in chunks:
+        hm = header_re.match(chunk.strip())
+        if not hm:
+            continue
+        rtype, rname, body = hm.group(1), hm.group(2), hm.group(3)
         values: dict[str, Any] = {}
         for key in ("name", "role", "policy_arn", "identifier", "bucket"):
             m = re.search(rf'{key}\s*=\s*"([^"]+)"', body)

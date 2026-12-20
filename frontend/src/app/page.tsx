@@ -22,7 +22,9 @@ import { AttackGraphCanvas } from "@/components/AttackGraphCanvas";
 import { RiskCharts } from "@/components/RiskCharts";
 import {
   analyzeScenario,
+  computeDrift,
   exportSarif,
+  fetchHistory,
   fetchScenarios,
   ingestIaC,
   simulateBlastRadius,
@@ -31,7 +33,9 @@ import {
 import type {
   AnalysisReport,
   BlastRadiusResult,
+  DriftResult,
   RemediationSimResult,
+  ScanRecord,
   ScenarioInfo,
 } from "@/lib/types";
 
@@ -140,9 +144,28 @@ export default function IAMGraphDashboard() {
 
   // IaC Studio state
   const [showIacStudio, setShowIacStudio] = useState<boolean>(false);
-  const [iacFormat, setIacFormat] = useState<"k8s_yaml" | "terraform_json">("k8s_yaml");
+  const [iacFormat, setIacFormat] = useState<
+    "k8s_yaml" | "terraform_json" | "aws_gaad_json" | "kubectl_json"
+  >("k8s_yaml");
   const [iacContent, setIacContent] = useState<string>(SAMPLE_K8S_YAML);
   const [ingesting, setIngesting] = useState<boolean>(false);
+  const [history, setHistory] = useState<ScanRecord[]>([]);
+  const [drift, setDrift] = useState<DriftResult | null>(null);
+
+  const refreshHistory = () => {
+    fetchHistory(8)
+      .then((records) => {
+        setHistory(records);
+        if (records.length >= 2) {
+          computeDrift(records[1].id, records[0].id)
+            .then((d) => setDrift(d))
+            .catch(() => setDrift(null));
+        }
+      })
+      .catch(() => {
+        /* ignore if offline */
+      });
+  };
 
   useEffect(() => {
     fetchScenarios()
@@ -167,6 +190,7 @@ export default function IAMGraphDashboard() {
         if (!active) return;
         setReport(res);
         setSelectedPathId(res.attack_paths[0]?.id ?? null);
+        refreshHistory();
       })
       .catch((err: Error) => {
         if (!active) return;
@@ -233,6 +257,7 @@ export default function IAMGraphDashboard() {
       setBlastResult(null);
       setSelectedNodeId(null);
       setShowIacStudio(false);
+      refreshHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "IaC ingestion failed");
     } finally {
@@ -391,6 +416,81 @@ export default function IAMGraphDashboard() {
                   }`}
                 >
                   Terraform JSON
+                </button>
+                <button
+                  onClick={() => {
+                    setIacFormat("aws_gaad_json");
+                    setIacContent(
+                      JSON.stringify(
+                        {
+                          UserDetailList: [
+                            {
+                              UserName: "legacy-ci-user",
+                              UserPolicyList: [
+                                {
+                                  PolicyName: "InlineWildcard",
+                                  PolicyDocument: {
+                                    Version: "2012-10-17",
+                                    Statement: [
+                                      { Effect: "Allow", Action: ["iam:PassRole", "rds:*"], Resource: "*" },
+                                    ],
+                                  },
+                                },
+                              ],
+                            },
+                          ],
+                          RoleDetailList: [],
+                          Policies: [],
+                        },
+                        null,
+                        2
+                      )
+                    );
+                  }}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                    iacFormat === "aws_gaad_json"
+                      ? "border-violet-400 bg-violet-500/20 text-violet-200"
+                      : "border-slate-700 text-slate-300"
+                  }`}
+                >
+                  AWS GAAD JSON
+                </button>
+                <button
+                  onClick={() => {
+                    setIacFormat("kubectl_json");
+                    setIacContent(
+                      JSON.stringify(
+                        {
+                          apiVersion: "v1",
+                          kind: "List",
+                          items: [
+                            {
+                              apiVersion: "v1",
+                              kind: "Pod",
+                              metadata: { name: "ingress-pod", namespace: "prod" },
+                              spec: { serviceAccountName: "ingress-sa" },
+                            },
+                            {
+                              apiVersion: "rbac.authorization.k8s.io/v1",
+                              kind: "ClusterRoleBinding",
+                              metadata: { name: "bind-ingress-admin" },
+                              subjects: [{ kind: "ServiceAccount", name: "ingress-sa", namespace: "prod" }],
+                              roleRef: { kind: "ClusterRole", name: "cluster-admin" },
+                            },
+                          ],
+                        },
+                        null,
+                        2
+                      )
+                    );
+                  }}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                    iacFormat === "kubectl_json"
+                      ? "border-violet-400 bg-violet-500/20 text-violet-200"
+                      : "border-slate-700 text-slate-300"
+                  }`}
+                >
+                  kubectl JSON
                 </button>
               </div>
             </div>
@@ -814,6 +914,81 @@ export default function IAMGraphDashboard() {
                       </pre>
                     </div>
                   </div>
+                  {(diff.terraform_hcl || diff.opa_rego) && (
+                    <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {diff.terraform_hcl && (
+                        <div>
+                          <div className="mb-1 text-[11px] font-semibold text-cyan-300">
+                            Terraform HCL Patch
+                          </div>
+                          <pre className="max-h-48 overflow-auto rounded-lg border border-cyan-500/20 bg-cyan-950/20 p-3 text-[11px] text-cyan-100">
+                            {diff.terraform_hcl}
+                          </pre>
+                        </div>
+                      )}
+                      {diff.opa_rego && (
+                        <div>
+                          <div className="mb-1 text-[11px] font-semibold text-violet-300">
+                            OPA / Gatekeeper Rego Policy
+                          </div>
+                          <pre className="max-h-48 overflow-auto rounded-lg border border-violet-500/20 bg-violet-950/20 p-3 text-[11px] text-violet-100">
+                            {diff.opa_rego}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Posture Drift & Scan History */}
+        {history.length > 0 && (
+          <section className="rounded-xl border border-slate-800/80 bg-[#0b1220] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  Scan History &amp; Posture Drift ({history.length} recent snapshots)
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Persisted SQLite scan ledger comparing current posture against the previous scan.
+                </p>
+              </div>
+              {drift && (
+                <span
+                  className={`rounded-md border px-2.5 py-1 text-xs font-bold ${
+                    drift.status === "IMPROVED"
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      : drift.status === "REGRESSED"
+                        ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                        : "border-slate-600 bg-slate-800 text-slate-200"
+                  }`}
+                >
+                  Drift: {drift.status} ({drift.paths_delta >= 0 ? `+${drift.paths_delta}` : drift.paths_delta} paths,{" "}
+                  {drift.risk_delta >= 0 ? `+${drift.risk_delta}` : drift.risk_delta} risk)
+                </span>
+              )}
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {history.slice(0, 4).map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-lg border border-slate-800 bg-[#070b14] p-3 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] text-cyan-300">{item.id}</span>
+                    <span className="text-[10px] text-slate-400">
+                      {item.attack_paths_count} paths
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate font-semibold text-slate-200">
+                    {item.scenario_name}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Mean Risk: {item.mean_risk_score} · Exposed CJ: {item.crown_jewels_exposed}
+                  </p>
                 </div>
               ))}
             </div>

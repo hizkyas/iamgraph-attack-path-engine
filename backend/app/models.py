@@ -215,9 +215,15 @@ class AnalysisReport(BaseModel):
 
 
 class IaCIngestRequest(BaseModel):
-    """Request to compile Terraform JSON, K8s YAML, or Cloud CLI snapshots."""
+    """Request to compile Terraform JSON/HCL, K8s YAML, or Cloud CLI snapshots."""
 
-    format: Literal["terraform_json", "k8s_yaml", "aws_gaad_json", "kubectl_json"]
+    format: Literal[
+        "terraform_json",
+        "terraform_hcl",
+        "k8s_yaml",
+        "aws_gaad_json",
+        "kubectl_json",
+    ]
     content: str
 
 

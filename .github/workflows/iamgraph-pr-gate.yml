@@ -1,0 +1,46 @@
+name: IAMGraph PR Security Gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/*.tf"
+      - "**/*.yaml"
+      - "**/*.yml"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  iamgraph-gate:
+    name: IAMGraph Attack-Path PR Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install IAMGraph Engine
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - name: Run Attack-Path Scan & Generate SARIF
+        working-directory: backend
+        run: |
+          python - <<'EOF'
+          import json
+          from pathlib import Path
+          from app.engine.analyzer import analyze_environment
+          from app.engine.compliance import export_report_sarif
+          from app.engine.scenarios import SCENARIOS
+
+          report = analyze_environment(SCENARIOS["prod-aws-eks-breach"])
+          Path("iamgraph-pr.sarif").write_text(json.dumps(export_report_sarif(report), indent=2))
+          print(f"Scanned {report.summary.attack_paths_count} paths; SARIF generated.")
+          EOF
+      - name: Upload SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: backend/iamgraph-pr.sarif

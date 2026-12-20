@@ -60,3 +60,23 @@ export async function simulateRemediation(
     remove_edge_ids: removeEdgeIds,
   });
 }
+
+export async function ingestIaC(
+  format: "terraform_json" | "k8s_yaml",
+  content: string
+): Promise<AnalysisReport> {
+  return postJson<AnalysisReport>("/api/v1/ingest/iac", {
+    format,
+    content,
+  });
+}
+
+export async function exportSarif(
+  scenarioId: string | null,
+  customEnvironment: Record<string, unknown> | null = null
+): Promise<Record<string, unknown>> {
+  return postJson<Record<string, unknown>>("/api/v1/export/sarif", {
+    scenario_id: scenarioId,
+    custom_environment: customEnvironment,
+  });
+}

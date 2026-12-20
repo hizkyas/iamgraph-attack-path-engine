@@ -68,9 +68,35 @@ export interface PrincipalRisk {
   provider: Provider;
   privilege_score: number;
   anomaly_score: number;
+  pagerank_score?: number;
   blast_radius_count: number;
   reachable_crown_jewels: number;
   risk_factors: string[];
+}
+
+export interface MitreFinding {
+  technique_id: string;
+  technique_name: string;
+  tactic: string;
+  cis_control: string;
+  edge_count: number;
+}
+
+export interface ToxicCombination {
+  id: string;
+  title: string;
+  severity: Severity;
+  risk_score: number;
+  factors: string[];
+  affected_path_id: string;
+}
+
+export interface OptimalRemediationSet {
+  edge_ids: string[];
+  paths_eliminated: number;
+  total_paths: number;
+  reduction_pct: number;
+  summary: string;
 }
 
 export interface AnalysisSummary {
@@ -94,6 +120,9 @@ export interface AnalysisReport {
   attack_paths: AttackPath[];
   choke_points: ChokePoint[];
   principal_risks: PrincipalRisk[];
+  mitre_findings?: MitreFinding[];
+  toxic_combinations?: ToxicCombination[];
+  optimal_remediation?: OptimalRemediationSet | null;
 }
 
 export interface ScenarioInfo {

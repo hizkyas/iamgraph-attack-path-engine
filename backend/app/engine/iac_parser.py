@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import yaml
@@ -586,4 +587,45 @@ def parse_kubectl_json(payload: dict[str, Any]) -> dict[str, Any]:
     env["id"] = "kubectl-snapshot"
     env["name"] = "Kubernetes Live kubectl Snapshot"
     env["description"] = "Compiled from `kubectl get -o json` cluster RBAC export."
+    return env
+
+
+def parse_terraform_hcl(hcl_text: str) -> dict[str, Any]:
+    """Compile raw Terraform `.tf` HCL blocks into an IAMGraph environment."""
+    block_re = re.compile(
+        r'resource\s+"([^"]+)"\s+"([^"]+)"\s*\{(.*?)\n\}',
+        re.DOTALL,
+    )
+    resources: list[dict[str, Any]] = []
+    for rtype, rname, body in block_re.findall(hcl_text):
+        values: dict[str, Any] = {}
+        for key in ("name", "role", "policy_arn", "identifier", "bucket"):
+            m = re.search(rf'{key}\s*=\s*"([^"]+)"', body)
+            if m:
+                values[key] = m.group(1)
+
+        # Extract heredoc JSON policies (assume_role_policy / policy)
+        for pkey in ("assume_role_policy", "policy"):
+            heredoc = re.search(
+                rf"{pkey}\s*=\s*<<-?(\w+)\s*\n(.*?)\n\s*\1",
+                body,
+                re.DOTALL,
+            )
+            if heredoc:
+                values[pkey] = heredoc.group(2).strip()
+            else:
+                jsonencode = re.search(
+                    rf"{pkey}\s*=\s*jsonencode\((.*?)\)\s*(?:\n|$)",
+                    body,
+                    re.DOTALL,
+                )
+                if jsonencode:
+                    values[pkey] = jsonencode.group(1).strip()
+
+        resources.append({"type": rtype, "name": rname, "values": values})
+
+    env = parse_terraform_json({"resources": resources})
+    env["id"] = "iac-terraform-hcl-scan"
+    env["name"] = "Ingested Terraform HCL (.tf) Posture"
+    env["description"] = "Compiled directly from raw Terraform HCL resource blocks."
     return env

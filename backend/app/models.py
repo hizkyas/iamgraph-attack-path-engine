@@ -87,6 +87,8 @@ class PolicyDiff(BaseModel):
     title: str
     before: str
     after: str
+    terraform_hcl: str = ""
+    opa_rego: str = ""
     explanation: str
 
 
@@ -167,10 +169,42 @@ class AnalysisReport(BaseModel):
 
 
 class IaCIngestRequest(BaseModel):
-    """Request to compile Terraform JSON or Kubernetes RBAC YAML into an AnalysisReport."""
+    """Request to compile Terraform JSON, K8s YAML, or Cloud CLI snapshots."""
 
-    format: Literal["terraform_json", "k8s_yaml"]
+    format: Literal["terraform_json", "k8s_yaml", "aws_gaad_json", "kubectl_json"]
     content: str
+
+
+class ScanRecord(BaseModel):
+    """Persisted scan snapshot metadata."""
+
+    id: str
+    scenario_id: str
+    scenario_name: str
+    created_at: str
+    attack_paths_count: int
+    critical_paths_count: int
+    crown_jewels_exposed: int
+    mean_risk_score: float
+
+
+class DriftRequest(BaseModel):
+    """Request to diff two persisted scan snapshots."""
+
+    baseline_scan_id: str
+    current_scan_id: str
+
+
+class DriftResult(BaseModel):
+    """Posture drift comparison between two scan snapshots."""
+
+    baseline_scan_id: str
+    current_scan_id: str
+    status: Literal["IMPROVED", "REGRESSED", "UNCHANGED"]
+    paths_delta: int
+    risk_delta: float
+    new_paths: list[str]
+    resolved_paths: list[str]
 
 
 class ScenarioInfo(BaseModel):

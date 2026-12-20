@@ -19,6 +19,10 @@ def score_nodes_and_principals(
         return nodes_map, []
 
     betweenness = nx.betweenness_centrality(graph, normalized=True)
+    try:
+        pagerank = nx.pagerank(graph, alpha=0.85, max_iter=200) if graph.number_of_edges() > 0 else {}
+    except (nx.PowerIterationFailedConvergence, ZeroDivisionError):
+        pagerank = {}
     crown_jewel_ids = [n_id for n_id, n in nodes_map.items() if n.is_crown_jewel]
 
     feature_rows: list[list[float]] = []
@@ -128,6 +132,7 @@ def score_nodes_and_principals(
                     provider=node.provider,
                     privilege_score=priv_score,
                     anomaly_score=anomaly,
+                    pagerank_score=round(float(pagerank.get(nid, 0.0)), 4),
                     blast_radius_count=len(reachable),
                     reachable_crown_jewels=cj_hits,
                     risk_factors=factors or ["Standard scoped principal"],

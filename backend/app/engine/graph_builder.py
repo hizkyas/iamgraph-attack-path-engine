@@ -6,6 +6,7 @@ from typing import Any
 
 import networkx as nx
 
+from app.engine.escalation_rules import evaluate_edge_exploitability
 from app.models import GraphEdge, GraphNode
 
 
@@ -38,6 +39,17 @@ def build_identity_graph(
             continue
         if edge.source not in nodes_map or edge.target not in nodes_map:
             continue
+        prob, log_cost, primitives = evaluate_edge_exploitability(
+            edge.actions,
+            wildcard=edge.wildcard,
+            mfa_required=edge.mfa_required,
+            cross_account=edge.cross_account,
+            relation=edge.relation,
+            source_meta=nodes_map[edge.source].metadata,
+        )
+        edge.exploitability_prob = prob
+        edge.log_cost = log_cost
+        edge.primitives = primitives
         edges_map[edge.id] = edge
         graph.add_edge(
             edge.source,
@@ -45,6 +57,8 @@ def build_identity_graph(
             id=edge.id,
             relation=edge.relation,
             weight=edge.weight,
+            log_cost=log_cost,
+            exploitability_prob=prob,
             wildcard=edge.wildcard,
             mfa_required=edge.mfa_required,
             cross_account=edge.cross_account,

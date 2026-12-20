@@ -48,6 +48,9 @@ class GraphEdge(BaseModel):
     wildcard: bool = False
     cross_account: bool = False
     remediable: bool = True
+    exploitability_prob: float = Field(default=0.75, ge=0.0, le=1.0)
+    log_cost: float = Field(default=0.28, ge=0.0)
+    primitives: list[str] = Field(default_factory=list)
 
 
 class AttackPath(BaseModel):
@@ -61,6 +64,7 @@ class AttackPath(BaseModel):
     edge_ids: list[str]
     total_weight: float
     risk_score: float = Field(ge=0.0, le=100.0)
+    compromise_probability: float = Field(default=0.0, ge=0.0, le=1.0)
     severity: Severity
     techniques: list[str] = Field(default_factory=list)
 
@@ -138,6 +142,46 @@ class OptimalRemediationSet(BaseModel):
     summary: str
 
 
+class SecurityZone(BaseModel):
+    """Graph modularity community representing a segmented blast zone."""
+
+    zone_id: str
+    node_ids: list[str]
+    contains_entry: bool
+    contains_crown_jewel: bool
+    cross_zone_edges: int
+
+
+class MostLikelyBreachPath(BaseModel):
+    """Dijkstra-solved highest-likelihood breach path (-log exploitability)."""
+
+    entry_node: str
+    target_node: str
+    node_ids: list[str]
+    edge_ids: list[str]
+    joint_probability: float
+    total_log_cost: float
+
+
+class MultiBreachRequest(BaseModel):
+    """Simulate simultaneous compromise of multiple identities or workloads."""
+
+    scenario_id: str | None = "prod-aws-eks-breach"
+    custom_environment: dict[str, Any] | None = None
+    compromised_node_ids: list[str] = Field(default_factory=list)
+
+
+class MultiBreachResult(BaseModel):
+    """Combined blast radius and reachable crown jewels across multiple compromised nodes."""
+
+    compromised_nodes: list[str]
+    total_reachable_nodes: int
+    reachable_crown_jewels: list[str]
+    combined_blast_score: float
+    max_compromise_probability: float
+    attack_paths: list[AttackPath]
+
+
 class AnalysisSummary(BaseModel):
     """High-level posture metrics for an environment."""
 
@@ -166,6 +210,8 @@ class AnalysisReport(BaseModel):
     mitre_findings: list[MitreFinding] = Field(default_factory=list)
     toxic_combinations: list[ToxicCombination] = Field(default_factory=list)
     optimal_remediation: OptimalRemediationSet | None = None
+    security_zones: list[SecurityZone] = Field(default_factory=list)
+    most_likely_breach: MostLikelyBreachPath | None = None
 
 
 class IaCIngestRequest(BaseModel):

@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,7 @@ def save_scan(report: AnalysisReport, db_path: str | None = None) -> ScanRecord:
     created_at = datetime.now(UTC).isoformat()
     sigs = [_path_signature(p.node_ids, p.techniques) for p in report.attack_paths]
 
-    with _get_conn(db_path) as conn:
+    with closing(_get_conn(db_path)) as conn:
         conn.execute(
             """
             INSERT INTO scans (
@@ -88,7 +89,7 @@ def save_scan(report: AnalysisReport, db_path: str | None = None) -> ScanRecord:
 
 def list_scans(limit: int = 20, db_path: str | None = None) -> list[ScanRecord]:
     """Return recent scan snapshots ordered newest-first."""
-    with _get_conn(db_path) as conn:
+    with closing(_get_conn(db_path)) as conn:
         rows = conn.execute(
             """
             SELECT id, scenario_id, scenario_name, created_at,
@@ -105,7 +106,7 @@ def list_scans(limit: int = 20, db_path: str | None = None) -> list[ScanRecord]:
 
 
 def _get_scan_row(scan_id: str, db_path: str | None = None) -> dict[str, Any] | None:
-    with _get_conn(db_path) as conn:
+    with closing(_get_conn(db_path)) as conn:
         row = conn.execute("SELECT * FROM scans WHERE id = ?", (scan_id,)).fetchone()
     return dict(row) if row else None
 

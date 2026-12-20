@@ -58,7 +58,30 @@ export interface PolicyDiff {
   title: string;
   before: string;
   after: string;
+  terraform_hcl?: string;
+  opa_rego?: string;
   explanation: string;
+}
+
+export interface ScanRecord {
+  id: string;
+  scenario_id: string;
+  scenario_name: string;
+  created_at: string;
+  attack_paths_count: number;
+  critical_paths_count: number;
+  crown_jewels_exposed: number;
+  mean_risk_score: number;
+}
+
+export interface DriftResult {
+  baseline_scan_id: string;
+  current_scan_id: string;
+  status: "IMPROVED" | "REGRESSED" | "UNCHANGED";
+  paths_delta: number;
+  risk_delta: number;
+  new_paths: string[];
+  resolved_paths: string[];
 }
 
 export interface PrincipalRisk {

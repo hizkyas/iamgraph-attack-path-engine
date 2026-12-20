@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 
@@ -16,26 +17,35 @@ from app.engine.analyzer import (
     simulate_remediation,
 )
 from app.engine.compliance import export_report_sarif
-from app.engine.iac_parser import parse_k8s_yaml, parse_terraform_json
+from app.engine.iac_parser import (
+    parse_aws_gaad_json,
+    parse_k8s_yaml,
+    parse_kubectl_json,
+    parse_terraform_json,
+)
 from app.engine.scenarios import SCENARIOS
 from app.models import (
     AnalysisReport,
     AnalyzeRequest,
     BlastRadiusRequest,
     BlastRadiusResult,
+    DriftRequest,
+    DriftResult,
     IaCIngestRequest,
     RemediateRequest,
     RemediationSimResult,
+    ScanRecord,
     ScenarioInfo,
 )
+from app.storage import compute_drift, list_scans, save_scan
 
 app = FastAPI(
     title="IAMGraph Attack-Path Engine",
     description=(
         "Cloud IAM & Kubernetes RBAC attack-path analyzer, blast-radius simulator, "
-        "minimum-cut choke-point remediation engine, and SARIF 2.1.0 exporter."
+        "minimum-cut remediation, posture drift tracking, and SARIF 2.1.0 exporter."
     ),
-    version="2.0.0",
+    version="3.0.0",
 )
 
 app.add_middleware(
@@ -52,6 +62,13 @@ METRICS_STATE: dict[str, int] = {
     "iac_ingestions_total": 0,
     "sarif_exports_total": 0,
 }
+
+
+def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    """Optional API-key guard enforced when IAMGRAPH_API_KEY is set."""
+    expected = os.environ.get("IAMGRAPH_API_KEY")
+    if expected and x_api_key != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
 def _resolve_environment(
@@ -74,7 +91,7 @@ def _resolve_environment(
 @app.get("/health")
 def health() -> dict[str, str]:
     """Liveness check endpoint."""
-    return {"status": "ok", "service": "iamgraph-engine", "version": "2.0.0"}
+    return {"status": "ok", "service": "iamgraph-engine", "version": "3.0.0"}
 
 
 @app.get("/metrics", response_class=PlainTextResponse)
@@ -87,7 +104,7 @@ def metrics() -> str:
         "# HELP iamgraph_attack_paths_detected_total Total attack paths discovered",
         "# TYPE iamgraph_attack_paths_detected_total counter",
         f"iamgraph_attack_paths_detected_total {METRICS_STATE['attack_paths_detected_total']}",
-        "# HELP iamgraph_iac_ingestions_total Total Terraform/K8s IaC manifests ingested",
+        "# HELP iamgraph_iac_ingestions_total Total Terraform/K8s/Cloud snapshots ingested",
         "# TYPE iamgraph_iac_ingestions_total counter",
         f"iamgraph_iac_ingestions_total {METRICS_STATE['iac_ingestions_total']}",
         "# HELP iamgraph_sarif_exports_total Total SARIF 2.1.0 reports exported",
@@ -112,32 +129,47 @@ def list_scenarios() -> list[ScenarioInfo]:
     ]
 
 
-@app.post("/api/v1/analyze", response_model=AnalysisReport)
+@app.post(
+    "/api/v1/analyze",
+    response_model=AnalysisReport,
+    dependencies=[Depends(verify_api_key)],
+)
 def analyze(req: AnalyzeRequest) -> AnalysisReport:
     """Analyze a built-in scenario or custom IAM/K8s graph environment."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)
     report = analyze_environment(env)
+    save_scan(report)
     METRICS_STATE["analyses_total"] += 1
     METRICS_STATE["attack_paths_detected_total"] += report.summary.attack_paths_count
     return report
 
 
-@app.post("/api/v1/ingest/iac", response_model=AnalysisReport)
+@app.post(
+    "/api/v1/ingest/iac",
+    response_model=AnalysisReport,
+    dependencies=[Depends(verify_api_key)],
+)
 def ingest_iac(req: IaCIngestRequest) -> AnalysisReport:
-    """Compile Terraform JSON or Kubernetes RBAC YAML into an AnalysisReport."""
-    if req.format == "terraform_json":
-        try:
-            payload = json.loads(req.content)
-        except json.JSONDecodeError as exc:
-            raise HTTPException(status_code=422, detail=f"Invalid Terraform JSON: {exc}") from exc
-        if not isinstance(payload, dict):
-            raise HTTPException(status_code=422, detail="Terraform JSON root must be an object")
-        env = parse_terraform_json(payload)
-    else:
+    """Compile Terraform JSON, K8s YAML, AWS GAAD JSON, or kubectl JSON into an AnalysisReport."""
+    if req.format == "k8s_yaml":
         try:
             env = parse_k8s_yaml(req.content)
         except yaml.YAMLError as exc:
             raise HTTPException(status_code=422, detail=f"Invalid Kubernetes YAML: {exc}") from exc
+    else:
+        try:
+            payload = json.loads(req.content)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid JSON payload: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="JSON root must be an object")
+
+        if req.format == "terraform_json":
+            env = parse_terraform_json(payload)
+        elif req.format == "aws_gaad_json":
+            env = parse_aws_gaad_json(payload)
+        else:
+            env = parse_kubectl_json(payload)
 
     if not env.get("nodes"):
         raise HTTPException(
@@ -146,19 +178,35 @@ def ingest_iac(req: IaCIngestRequest) -> AnalysisReport:
         )
 
     report = analyze_environment(env)
+    save_scan(report)
     METRICS_STATE["iac_ingestions_total"] += 1
     METRICS_STATE["analyses_total"] += 1
     METRICS_STATE["attack_paths_detected_total"] += report.summary.attack_paths_count
     return report
 
 
-@app.post("/api/v1/export/sarif")
+@app.post("/api/v1/export/sarif", dependencies=[Depends(verify_api_key)])
 def export_sarif(req: AnalyzeRequest) -> dict[str, Any]:
     """Export attack-path findings as a SARIF 2.1.0 JSON report."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)
     report = analyze_environment(env)
     METRICS_STATE["sarif_exports_total"] += 1
     return export_report_sarif(report)
+
+
+@app.get("/api/v1/history", response_model=list[ScanRecord])
+def scan_history(limit: int = 15) -> list[ScanRecord]:
+    """Return recent persisted scan snapshots."""
+    return list_scans(limit=limit)
+
+
+@app.post("/api/v1/drift", response_model=DriftResult)
+def posture_drift(req: DriftRequest) -> DriftResult:
+    """Compare two persisted scan snapshots for posture regression or improvement."""
+    try:
+        return compute_drift(req.baseline_scan_id, req.current_scan_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/v1/blast-radius", response_model=BlastRadiusResult)

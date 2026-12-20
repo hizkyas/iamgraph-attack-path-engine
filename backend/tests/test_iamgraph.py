@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app.cli import main as cli_main
 from app.main import app
 
 client = TestClient(app)
@@ -17,7 +19,7 @@ def test_health_endpoint() -> None:
     data = resp.json()
     assert data["status"] == "ok"
     assert data["service"] == "iamgraph-engine"
-    assert data["version"] == "2.0.0"
+    assert data["version"] == "3.0.0"
 
 
 def test_list_scenarios() -> None:
@@ -112,6 +114,8 @@ def test_k8s_remediation_generates_yaml_diff() -> None:
     assert len(diffs) == 1
     assert diffs[0]["format"] == "k8s_yaml"
     assert "RoleBinding" in diffs[0]["after"]
+    assert "kubernetes_role_binding" in diffs[0]["terraform_hcl"]
+    assert "package kubernetes.admission" in diffs[0]["opa_rego"]
 
 
 def test_ingest_terraform_json_iac() -> None:
@@ -292,3 +296,126 @@ def test_custom_environment_analysis_and_validation() -> None:
     data = ok_resp.json()
     assert data["summary"]["attack_paths_count"] == 1
     assert data["choke_points"][0]["edge_id"] == "ce1"
+
+
+def test_aws_gaad_and_kubectl_snapshot_ingestion() -> None:
+    gaad = {
+        "UserDetailList": [
+            {
+                "UserName": "legacy-deploy",
+                "UserPolicyList": [
+                    {
+                        "PolicyName": "InlineAdmin",
+                        "PolicyDocument": json.dumps(
+                            {
+                                "Version": "2012-10-17",
+                                "Statement": [
+                                    {"Effect": "Allow", "Action": "*", "Resource": "*"}
+                                ],
+                            }
+                        ),
+                    }
+                ],
+            }
+        ],
+        "RoleDetailList": [],
+        "Policies": [],
+    }
+    resp = client.post(
+        "/api/v1/ingest/iac",
+        json={"format": "aws_gaad_json", "content": json.dumps(gaad)},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["summary"]["attack_paths_count"] >= 1
+
+    kubectl_list = {
+        "apiVersion": "v1",
+        "kind": "List",
+        "items": [
+            {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "metadata": {"name": "web-pod", "namespace": "prod"},
+                "spec": {"serviceAccountName": "web-sa"},
+            },
+            {
+                "apiVersion": "rbac.authorization.k8s.io/v1",
+                "kind": "ClusterRole",
+                "metadata": {"name": "secret-reader"},
+                "rules": [{"resources": ["secrets"], "verbs": ["get"]}],
+            },
+            {
+                "apiVersion": "rbac.authorization.k8s.io/v1",
+                "kind": "ClusterRoleBinding",
+                "metadata": {"name": "bind-web"},
+                "subjects": [{"kind": "ServiceAccount", "name": "web-sa", "namespace": "prod"}],
+                "roleRef": {"kind": "ClusterRole", "name": "secret-reader"},
+            },
+        ],
+    }
+    k_resp = client.post(
+        "/api/v1/ingest/iac",
+        json={"format": "kubectl_json", "content": json.dumps(kubectl_list)},
+    )
+    assert k_resp.status_code == 200
+    assert k_resp.json()["summary"]["attack_paths_count"] >= 1
+
+
+def test_history_and_posture_drift() -> None:
+    client.post("/api/v1/analyze", json={"scenario_id": "k8s-pod-escape"})
+    client.post("/api/v1/analyze", json={"scenario_id": "prod-aws-eks-breach"})
+    hist = client.get("/api/v1/history?limit=5").json()
+    assert len(hist) >= 2
+    drift_resp = client.post(
+        "/api/v1/drift",
+        json={"baseline_scan_id": hist[1]["id"], "current_scan_id": hist[0]["id"]},
+    )
+    assert drift_resp.status_code == 200
+    drift = drift_resp.json()
+    assert drift["status"] in ("IMPROVED", "REGRESSED", "UNCHANGED")
+
+
+def test_cli_pr_gate_and_sarif_output(tmp_path: Path) -> None:
+    yaml_file = tmp_path / "rbac.yaml"
+    yaml_file.write_text(
+        """
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cli-pod
+  namespace: prod
+spec:
+  serviceAccountName: cli-sa
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cli-bind
+subjects:
+  - kind: ServiceAccount
+    name: cli-sa
+    namespace: prod
+roleRef:
+  kind: ClusterRole
+  name: cluster-admin
+  apiGroup: rbac.authorization.k8s.io
+""",
+        encoding="utf-8",
+    )
+    sarif_out = tmp_path / "out.sarif.json"
+    exit_code = cli_main(
+        [
+            "scan",
+            "--format",
+            "k8s_yaml",
+            "--file",
+            str(yaml_file),
+            "--fail-on",
+            "HIGH",
+            "--sarif",
+            str(sarif_out),
+        ]
+    )
+    assert exit_code == 2
+    assert sarif_out.exists()
+    assert json.loads(sarif_out.read_text(encoding="utf-8"))["version"] == "2.1.0"

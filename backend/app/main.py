@@ -14,6 +14,7 @@ from fastapi.responses import PlainTextResponse
 from app.engine.analyzer import (
     analyze_environment,
     simulate_blast_radius,
+    simulate_multi_node_breach,
     simulate_remediation,
 )
 from app.engine.compliance import export_report_sarif
@@ -21,6 +22,7 @@ from app.engine.iac_parser import (
     parse_aws_gaad_json,
     parse_k8s_yaml,
     parse_kubectl_json,
+    parse_terraform_hcl,
     parse_terraform_json,
 )
 from app.engine.scenarios import SCENARIOS
@@ -32,6 +34,8 @@ from app.models import (
     DriftRequest,
     DriftResult,
     IaCIngestRequest,
+    MultiBreachRequest,
+    MultiBreachResult,
     RemediateRequest,
     RemediationSimResult,
     ScanRecord,
@@ -150,12 +154,14 @@ def analyze(req: AnalyzeRequest) -> AnalysisReport:
     dependencies=[Depends(verify_api_key)],
 )
 def ingest_iac(req: IaCIngestRequest) -> AnalysisReport:
-    """Compile Terraform JSON, K8s YAML, AWS GAAD JSON, or kubectl JSON into an AnalysisReport."""
+    """Compile Terraform JSON/HCL, K8s YAML, AWS GAAD JSON, or kubectl JSON."""
     if req.format == "k8s_yaml":
         try:
             env = parse_k8s_yaml(req.content)
         except yaml.YAMLError as exc:
             raise HTTPException(status_code=422, detail=f"Invalid Kubernetes YAML: {exc}") from exc
+    elif req.format == "terraform_hcl":
+        env = parse_terraform_hcl(req.content)
     else:
         try:
             payload = json.loads(req.content)
@@ -215,6 +221,16 @@ def blast_radius(req: BlastRadiusRequest) -> BlastRadiusResult:
     env = _resolve_environment(req.scenario_id, req.custom_environment)
     try:
         return simulate_blast_radius(env, req.node_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/simulate/breach", response_model=MultiBreachResult)
+def multi_breach(req: MultiBreachRequest) -> MultiBreachResult:
+    """Simulate simultaneous compromise of multiple nodes and lateral movement."""
+    env = _resolve_environment(req.scenario_id, req.custom_environment)
+    try:
+        return simulate_multi_node_breach(env, req.compromised_node_ids)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

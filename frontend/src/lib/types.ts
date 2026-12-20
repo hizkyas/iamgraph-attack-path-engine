@@ -36,6 +36,7 @@ export interface AttackPath {
   edge_ids: string[];
   total_weight: number;
   risk_score: number;
+  compromise_probability?: number;
   severity: Severity;
   techniques: string[];
 }
@@ -133,6 +134,23 @@ export interface AnalysisSummary {
   mean_risk_score: number;
 }
 
+export interface SecurityZone {
+  zone_id: string;
+  node_ids: string[];
+  contains_entry: boolean;
+  contains_crown_jewel: boolean;
+  cross_zone_edges: number;
+}
+
+export interface MostLikelyBreachPath {
+  entry_node: string;
+  target_node: string;
+  node_ids: string[];
+  edge_ids: string[];
+  joint_probability: number;
+  total_log_cost: number;
+}
+
 export interface AnalysisReport {
   scenario_id: string;
   scenario_name: string;
@@ -146,6 +164,8 @@ export interface AnalysisReport {
   mitre_findings?: MitreFinding[];
   toxic_combinations?: ToxicCombination[];
   optimal_remediation?: OptimalRemediationSet | null;
+  security_zones?: SecurityZone[];
+  most_likely_breach?: MostLikelyBreachPath | null;
 }
 
 export interface ScenarioInfo {

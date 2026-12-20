@@ -145,7 +145,7 @@ export default function IAMGraphDashboard() {
   // IaC Studio state
   const [showIacStudio, setShowIacStudio] = useState<boolean>(false);
   const [iacFormat, setIacFormat] = useState<
-    "k8s_yaml" | "terraform_json" | "aws_gaad_json" | "kubectl_json"
+    "k8s_yaml" | "terraform_json" | "terraform_hcl" | "aws_gaad_json" | "kubectl_json"
   >("k8s_yaml");
   const [iacContent, setIacContent] = useState<string>(SAMPLE_K8S_YAML);
   const [ingesting, setIngesting] = useState<boolean>(false);
@@ -406,6 +406,21 @@ export default function IAMGraphDashboard() {
                 </button>
                 <button
                   onClick={() => {
+                    setIacFormat("terraform_hcl");
+                    setIacContent(
+                      `resource "aws_iam_role" "ci_deployer" {\n  name = "hcl-ci-deployer"\n  assume_role_policy = <<EOF\n{\n  "Version": "2012-10-17",\n  "Statement": [{"Effect": "Allow", "Principal": {"Federated": "token.actions.githubusercontent.com"}, "Action": "sts:AssumeRoleWithWebIdentity"}]\n}\nEOF\n}\n\nresource "aws_iam_policy" "hcl_admin" {\n  name = "hcl-broad-policy"\n  policy = <<EOF\n{\n  "Version": "2012-10-17",\n  "Statement": [{"Effect": "Allow", "Action": ["iam:PassRole", "rds:*"], "Resource": "*"}]\n}\nEOF\n}\n\nresource "aws_iam_role_policy_attachment" "attach" {\n  role = "hcl-ci-deployer"\n  policy_arn = "hcl-broad-policy"\n}\n\nresource "aws_db_instance" "prod_db" {\n  identifier = "hcl-prod-postgres"\n}`
+                    );
+                  }}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                    iacFormat === "terraform_hcl"
+                      ? "border-violet-400 bg-violet-500/20 text-violet-200"
+                      : "border-slate-700 text-slate-300"
+                  }`}
+                >
+                  Terraform HCL (.tf)
+                </button>
+                <button
+                  onClick={() => {
                     setIacFormat("terraform_json");
                     setIacContent(SAMPLE_TF_JSON);
                   }}
@@ -643,6 +658,28 @@ export default function IAMGraphDashboard() {
                 onSelectNode={handleNodeSelect}
               />
             )}
+
+            {(report?.most_likely_breach || (report?.security_zones && report.security_zones.length > 0)) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#070b14] px-3 py-2 text-xs">
+                {report.most_likely_breach && (
+                  <span className="text-slate-300">
+                    <strong className="text-rose-300">Dijkstra Most-Likely Breach:</strong>{" "}
+                    {report.most_likely_breach.node_ids
+                      .map((id) => nodeLabelMap[id] ?? id)
+                      .join(" → ")}{" "}
+                    <span className="font-mono text-cyan-300">
+                      (P={Math.round(report.most_likely_breach.joint_probability * 100)}%)
+                    </span>
+                  </span>
+                )}
+                {report.security_zones && report.security_zones.length > 0 && (
+                  <span className="text-slate-400">
+                    Graph Modularity Zones:{" "}
+                    <strong className="text-slate-200">{report.security_zones.length}</strong>
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Attack Paths Explorer */}
@@ -687,7 +724,12 @@ export default function IAMGraphDashboard() {
                         >
                           {path.severity} · {path.risk_score}
                         </span>
-                        <span className="text-[11px] text-slate-400">{path.hops} hops</span>
+                        <span className="text-[11px] text-slate-400">
+                          {path.hops} hops
+                          {path.compromise_probability !== undefined
+                            ? ` · P=${Math.round(path.compromise_probability * 100)}%`
+                            : ""}
+                        </span>
                       </div>
                       <p className="mt-2 text-xs font-medium text-slate-200">
                         {path.node_ids.map((nid) => nodeLabelMap[nid] ?? nid).join(" → ")}

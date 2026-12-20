@@ -64,7 +64,7 @@ export async function simulateRemediation(
 }
 
 export async function ingestIaC(
-  format: "terraform_json" | "k8s_yaml" | "aws_gaad_json" | "kubectl_json",
+  format: "terraform_json" | "terraform_hcl" | "k8s_yaml" | "aws_gaad_json" | "kubectl_json",
   content: string
 ): Promise<AnalysisReport> {
   return postJson<AnalysisReport>("/api/v1/ingest/iac", {

@@ -7,6 +7,7 @@ from typing import Any
 import networkx as nx
 
 from app.engine.compliance import detect_toxic_combinations, map_mitre_findings
+from app.engine.escalation_rules import compute_bayesian_path_likelihood
 from app.engine.graph_builder import build_identity_graph
 from app.engine.remediation import generate_policy_diff
 from app.engine.risk_model import score_nodes_and_principals
@@ -18,9 +19,12 @@ from app.models import (
     ChokePoint,
     GraphEdge,
     GraphNode,
+    MostLikelyBreachPath,
+    MultiBreachResult,
     OptimalRemediationSet,
     PolicyDiff,
     RemediationSimResult,
+    SecurityZone,
     Severity,
 )
 
@@ -58,6 +62,7 @@ def find_attack_paths(
             for node_seq in nx.all_simple_paths(graph, source=src, target=dst, cutoff=max_hops):
                 edge_ids: list[str] = []
                 techniques: list[str] = []
+                edge_probs: list[float] = []
                 total_weight = 0.0
                 wildcard_hits = 0
                 no_mfa_hits = 0
@@ -69,6 +74,7 @@ def find_attack_paths(
                     edge_obj = edges_map[eid]
                     edge_ids.append(eid)
                     techniques.append(edge_obj.relation)
+                    edge_probs.append(edge_obj.exploitability_prob)
                     total_weight += edge_obj.weight
                     if edge_obj.wildcard:
                         wildcard_hits += 1
@@ -76,6 +82,7 @@ def find_attack_paths(
                         no_mfa_hits += 1
 
                 hops = len(edge_ids)
+                compromise_prob = compute_bayesian_path_likelihood(edge_probs)
                 # Shorter paths with wildcards and no MFA are highest risk
                 raw_risk = (
                     95.0
@@ -96,6 +103,7 @@ def find_attack_paths(
                         edge_ids=edge_ids,
                         total_weight=round(total_weight, 2),
                         risk_score=risk_score,
+                        compromise_probability=compromise_prob,
                         severity=_severity_from_score(risk_score),
                         techniques=techniques,
                     )
@@ -201,6 +209,78 @@ def compute_optimal_remediation_set(
     )
 
 
+def find_most_likely_breach_dijkstra(
+    graph: nx.DiGraph,
+    nodes_map: dict[str, GraphNode],
+    edges_map: dict[str, GraphEdge],
+) -> MostLikelyBreachPath | None:
+    """Use Dijkstra (-log exploitability) to find the highest-probability breach path."""
+    entries = [nid for nid, n in nodes_map.items() if n.is_entry_point and nid in graph]
+    targets = [nid for nid, n in nodes_map.items() if n.is_crown_jewel and nid in graph]
+
+    best: MostLikelyBreachPath | None = None
+    for src in entries:
+        for dst in targets:
+            try:
+                node_seq = nx.dijkstra_path(graph, source=src, target=dst, weight="log_cost")
+            except nx.NetworkXNoPath:
+                continue
+            edge_ids: list[str] = []
+            probs: list[float] = []
+            log_sum = 0.0
+            for i in range(len(node_seq) - 1):
+                eid = graph.get_edge_data(node_seq[i], node_seq[i + 1])["id"]
+                edge_ids.append(eid)
+                probs.append(edges_map[eid].exploitability_prob)
+                log_sum += edges_map[eid].log_cost
+            joint = compute_bayesian_path_likelihood(probs)
+            candidate = MostLikelyBreachPath(
+                entry_node=src,
+                target_node=dst,
+                node_ids=node_seq,
+                edge_ids=edge_ids,
+                joint_probability=joint,
+                total_log_cost=round(log_sum, 4),
+            )
+            if best is None or candidate.joint_probability > best.joint_probability:
+                best = candidate
+    return best
+
+
+def detect_security_zones(
+    graph: nx.DiGraph,
+    nodes_map: dict[str, GraphNode],
+) -> list[SecurityZone]:
+    """Segment the identity graph into modularity communities (blast zones)."""
+    if graph.number_of_edges() == 0 or graph.number_of_nodes() < 2:
+        return []
+    undirected = graph.to_undirected()
+    communities = nx.community.greedy_modularity_communities(undirected)
+    node_to_zone: dict[str, int] = {}
+    for idx, comm in enumerate(communities):
+        for nid in comm:
+            node_to_zone[nid] = idx
+
+    zones: list[SecurityZone] = []
+    for idx, comm in enumerate(communities):
+        nids = sorted(comm)
+        cross_edges = sum(
+            1
+            for u, v in graph.edges()
+            if (u in comm and v not in comm) or (v in comm and u not in comm)
+        )
+        zones.append(
+            SecurityZone(
+                zone_id=f"zone-{idx + 1}",
+                node_ids=nids,
+                contains_entry=any(nodes_map[n].is_entry_point for n in nids if n in nodes_map),
+                contains_crown_jewel=any(nodes_map[n].is_crown_jewel for n in nids if n in nodes_map),
+                cross_zone_edges=cross_edges,
+            )
+        )
+    return zones
+
+
 def analyze_environment(env: dict[str, Any]) -> AnalysisReport:
     """Run full attack-path, ML risk, and choke-point analysis on an environment."""
     graph, nodes_map, edges_map = build_identity_graph(env)
@@ -210,6 +290,8 @@ def analyze_environment(env: dict[str, Any]) -> AnalysisReport:
     mitre_findings = map_mitre_findings(attack_paths, edges_map)
     toxic_combinations = detect_toxic_combinations(attack_paths, nodes_map, edges_map)
     optimal_remediation = compute_optimal_remediation_set(attack_paths, edges_map)
+    most_likely_breach = find_most_likely_breach_dijkstra(graph, nodes_map, edges_map)
+    security_zones = detect_security_zones(graph, nodes_map)
 
     crown_jewels = [n for n in nodes_map.values() if n.is_crown_jewel]
     exposed_cj_ids = {p.target_node for p in attack_paths}
@@ -245,6 +327,41 @@ def analyze_environment(env: dict[str, Any]) -> AnalysisReport:
         mitre_findings=mitre_findings,
         toxic_combinations=toxic_combinations,
         optimal_remediation=optimal_remediation,
+        security_zones=security_zones,
+        most_likely_breach=most_likely_breach,
+    )
+
+
+def simulate_multi_node_breach(
+    env: dict[str, Any],
+    compromised_node_ids: list[str],
+) -> MultiBreachResult:
+    """Simulate simultaneous compromise of multiple identities/workloads."""
+    graph, nodes_map, edges_map = build_identity_graph(env)
+    valid_nodes = [nid for nid in compromised_node_ids if nid in nodes_map]
+    if not valid_nodes:
+        raise ValueError("No valid compromised_node_ids found in environment graph")
+
+    all_reachable: set[str] = set()
+    for nid in valid_nodes:
+        all_reachable.update(nx.descendants(graph, nid))
+
+    crown_jewels = sorted(nid for nid in all_reachable if nodes_map[nid].is_crown_jewel)
+    paths = find_attack_paths(graph, nodes_map, edges_map, entry_ids=valid_nodes)
+    max_prob = max((p.compromise_probability for p in paths), default=0.0)
+    total_non_entry = max(len(nodes_map) - len(valid_nodes), 1)
+    combined_score = round(
+        min(100.0, (len(all_reachable) / total_non_entry) * 45.0 + min(len(crown_jewels) * 22.0, 55.0)),
+        1,
+    )
+
+    return MultiBreachResult(
+        compromised_nodes=valid_nodes,
+        total_reachable_nodes=len(all_reachable),
+        reachable_crown_jewels=crown_jewels,
+        combined_blast_score=combined_score,
+        max_compromise_probability=max_prob,
+        attack_paths=paths,
     )
 
 

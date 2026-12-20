@@ -1,6 +1,8 @@
-"""Unit and API integration tests for IAMGraph Attack-Path Engine."""
+"""Unit and API integration tests for IAMGraph Attack-Path Engine v2.0."""
 
 from __future__ import annotations
+
+import json
 
 from fastapi.testclient import TestClient
 
@@ -15,6 +17,7 @@ def test_health_endpoint() -> None:
     data = resp.json()
     assert data["status"] == "ok"
     assert data["service"] == "iamgraph-engine"
+    assert data["version"] == "2.0.0"
 
 
 def test_list_scenarios() -> None:
@@ -25,7 +28,7 @@ def test_list_scenarios() -> None:
     assert {"prod-aws-eks-breach", "cross-account-saas", "k8s-pod-escape"} <= ids
 
 
-def test_analyze_all_builtin_scenarios() -> None:
+def test_analyze_all_builtin_scenarios_with_v2_enrichments() -> None:
     for sid in ("prod-aws-eks-breach", "cross-account-saas", "k8s-pod-escape"):
         resp = client.post("/api/v1/analyze", json={"scenario_id": sid})
         assert resp.status_code == 200
@@ -34,9 +37,25 @@ def test_analyze_all_builtin_scenarios() -> None:
         assert report["summary"]["attack_paths_count"] > 0
         assert report["summary"]["crown_jewels_exposed"] > 0
         assert len(report["choke_points"]) > 0
+        assert len(report["mitre_findings"]) > 0
+        assert len(report["toxic_combinations"]) > 0
+        assert report["optimal_remediation"] is not None
+        assert report["optimal_remediation"]["reduction_pct"] > 0.0
         for p in report["principal_risks"]:
             assert 0.0 <= p["privilege_score"] <= 100.0
             assert 0.0 <= p["anomaly_score"] <= 1.0
+            assert p["pagerank_score"] >= 0.0
+
+
+def test_optimal_remediation_eliminates_paths() -> None:
+    report = client.post("/api/v1/analyze", json={"scenario_id": "prod-aws-eks-breach"}).json()
+    opt_edges = report["optimal_remediation"]["edge_ids"]
+    rem = client.post(
+        "/api/v1/remediate",
+        json={"scenario_id": "prod-aws-eks-breach", "remove_edge_ids": opt_edges},
+    ).json()
+    assert rem["remaining_paths_count"] == 0
+    assert rem["reduction_pct"] == 100.0
 
 
 def test_blast_radius_simulation() -> None:
@@ -93,6 +112,127 @@ def test_k8s_remediation_generates_yaml_diff() -> None:
     assert len(diffs) == 1
     assert diffs[0]["format"] == "k8s_yaml"
     assert "RoleBinding" in diffs[0]["after"]
+
+
+def test_ingest_terraform_json_iac() -> None:
+    tf_payload = {
+        "resources": [
+            {
+                "type": "aws_iam_role",
+                "name": "ci_role",
+                "values": {
+                    "name": "ci-deployer",
+                    "assume_role_policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Allow",
+                                    "Principal": {"Federated": "token.actions.githubusercontent.com"},
+                                    "Action": "sts:AssumeRoleWithWebIdentity",
+                                }
+                            ],
+                        }
+                    ),
+                },
+            },
+            {
+                "type": "aws_iam_policy",
+                "name": "admin_pol",
+                "values": {
+                    "name": "broad-admin",
+                    "policy": json.dumps(
+                        {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Allow",
+                                    "Action": ["iam:PassRole", "rds:*"],
+                                    "Resource": "*",
+                                }
+                            ],
+                        }
+                    ),
+                },
+            },
+            {
+                "type": "aws_iam_role_policy_attachment",
+                "name": "attach",
+                "values": {"role": "ci-deployer", "policy_arn": "broad-admin"},
+            },
+            {
+                "type": "aws_db_instance",
+                "name": "prod_db",
+                "values": {"identifier": "prod-payments-rds"},
+            },
+        ]
+    }
+    resp = client.post(
+        "/api/v1/ingest/iac",
+        json={"format": "terraform_json", "content": json.dumps(tf_payload)},
+    )
+    assert resp.status_code == 200
+    report = resp.json()
+    assert report["scenario_id"] == "iac-terraform-scan"
+    assert report["summary"]["attack_paths_count"] >= 1
+
+
+def test_ingest_k8s_yaml_iac() -> None:
+    k8s_yaml = """
+apiVersion: v1
+kind: Pod
+metadata:
+  name: api-gateway
+  namespace: prod
+spec:
+  serviceAccountName: gateway-sa
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: secret-admin
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: bind-gateway
+subjects:
+  - kind: ServiceAccount
+    name: gateway-sa
+    namespace: prod
+roleRef:
+  kind: ClusterRole
+  name: secret-admin
+  apiGroup: rbac.authorization.k8s.io
+"""
+    resp = client.post(
+        "/api/v1/ingest/iac",
+        json={"format": "k8s_yaml", "content": k8s_yaml},
+    )
+    assert resp.status_code == 200
+    report = resp.json()
+    assert report["scenario_id"] == "iac-k8s-scan"
+    assert report["summary"]["attack_paths_count"] >= 1
+
+
+def test_sarif_export_and_prometheus_metrics() -> None:
+    sarif_resp = client.post(
+        "/api/v1/export/sarif",
+        json={"scenario_id": "prod-aws-eks-breach"},
+    )
+    assert sarif_resp.status_code == 200
+    sarif = sarif_resp.json()
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"][0]["results"]) > 0
+
+    metrics_resp = client.get("/metrics")
+    assert metrics_resp.status_code == 200
+    assert "iamgraph_analyses_total" in metrics_resp.text
+    assert "iamgraph_sarif_exports_total" in metrics_resp.text
 
 
 def test_custom_environment_analysis_and_validation() -> None:

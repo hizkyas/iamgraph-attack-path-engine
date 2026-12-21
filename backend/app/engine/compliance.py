@@ -205,11 +205,12 @@ def detect_toxic_combinations(
 
 
 def export_report_sarif(report: AnalysisReport) -> dict[str, Any]:
-    """Export an IAMGraph AnalysisReport as a valid SARIF 2.1.0 JSON document."""
+    """Export an IAMGraph AnalysisReport as a deterministic SARIF 2.1.0 JSON document."""
     rules: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
 
-    for path in report.attack_paths:
+    ordered_paths = sorted(report.attack_paths, key=lambda p: (-p.risk_score, p.id, "->".join(p.node_ids)))
+    for path in ordered_paths:
         rule_id = f"IAMGRAPH-{path.severity}"
         if rule_id not in rules:
             rules[rule_id] = {
@@ -251,6 +252,7 @@ def export_report_sarif(report: AnalysisReport) -> dict[str, Any]:
             }
         )
 
+    ordered_rules = [rules[k] for k in sorted(rules.keys())]
     return {
         "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
         "version": "2.1.0",
@@ -259,9 +261,9 @@ def export_report_sarif(report: AnalysisReport) -> dict[str, Any]:
                 "tool": {
                     "driver": {
                         "name": "IAMGraph Attack-Path Engine",
-                        "version": "2.0.0",
+                        "version": "3.0.0",
                         "informationUri": "https://github.com/hizkyas/iamgraph-attack-path-engine",
-                        "rules": list(rules.values()),
+                        "rules": ordered_rules,
                     }
                 },
                 "results": results,

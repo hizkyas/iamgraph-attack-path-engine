@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from typing import Any
@@ -10,6 +11,7 @@ import yaml
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
+from pydantic import ValidationError
 
 from app.engine.analyzer import (
     analyze_environment,
@@ -68,10 +70,15 @@ METRICS_STATE: dict[str, int] = {
 }
 
 
+MAX_IAC_BYTES = int(os.environ.get("IAMGRAPH_MAX_IAC_BYTES", str(2 * 1024 * 1024)))
+MAX_CUSTOM_NODES = int(os.environ.get("IAMGRAPH_MAX_NODES", "2000"))
+MAX_CUSTOM_EDGES = int(os.environ.get("IAMGRAPH_MAX_EDGES", "10000"))
+
+
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
     """Optional API-key guard enforced when IAMGRAPH_API_KEY is set."""
-    expected = os.environ.get("IAMGRAPH_API_KEY")
-    if expected and x_api_key != expected:
+    expected = os.environ.get("IAMGRAPH_API_KEY", "").strip()
+    if expected and (not x_api_key or not hmac.compare_digest(x_api_key, expected)):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
@@ -80,16 +87,30 @@ def _resolve_environment(
     custom_environment: dict[str, Any] | None,
 ) -> dict[str, Any]:
     if custom_environment is not None:
-        if "nodes" not in custom_environment or "edges" not in custom_environment:
+        nodes = custom_environment.get("nodes")
+        edges = custom_environment.get("edges")
+        if not isinstance(nodes, list) or not isinstance(edges, list):
             raise HTTPException(
                 status_code=422,
                 detail="custom_environment must include 'nodes' and 'edges' lists",
+            )
+        if len(nodes) > MAX_CUSTOM_NODES or len(edges) > MAX_CUSTOM_EDGES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"custom_environment exceeds limits ({MAX_CUSTOM_NODES} nodes, {MAX_CUSTOM_EDGES} edges)",
             )
         return custom_environment
     sid = scenario_id or "prod-aws-eks-breach"
     if sid not in SCENARIOS:
         raise HTTPException(status_code=404, detail=f"Scenario '{sid}' not found")
     return SCENARIOS[sid]
+
+
+def _run_analysis(env: dict[str, Any]) -> AnalysisReport:
+    try:
+        return analyze_environment(env)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid graph schema: {exc.errors()[0]['msg']}") from exc
 
 
 @app.get("/health")
@@ -141,7 +162,7 @@ def list_scenarios() -> list[ScenarioInfo]:
 def analyze(req: AnalyzeRequest) -> AnalysisReport:
     """Analyze a built-in scenario or custom IAM/K8s graph environment."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)
-    report = analyze_environment(env)
+    report = _run_analysis(env)
     save_scan(report)
     METRICS_STATE["analyses_total"] += 1
     METRICS_STATE["attack_paths_detected_total"] += report.summary.attack_paths_count
@@ -155,6 +176,11 @@ def analyze(req: AnalyzeRequest) -> AnalysisReport:
 )
 def ingest_iac(req: IaCIngestRequest) -> AnalysisReport:
     """Compile Terraform JSON/HCL, K8s YAML, AWS GAAD JSON, or kubectl JSON."""
+    if len(req.content.encode("utf-8", errors="replace")) > MAX_IAC_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"IaC payload exceeds {MAX_IAC_BYTES} byte limit",
+        )
     if req.format == "k8s_yaml":
         try:
             env = parse_k8s_yaml(req.content)
@@ -200,13 +226,13 @@ def export_sarif(req: AnalyzeRequest) -> dict[str, Any]:
     return export_report_sarif(report)
 
 
-@app.get("/api/v1/history", response_model=list[ScanRecord])
+@app.get("/api/v1/history", response_model=list[ScanRecord], dependencies=[Depends(verify_api_key)])
 def scan_history(limit: int = 15) -> list[ScanRecord]:
     """Return recent persisted scan snapshots."""
-    return list_scans(limit=limit)
+    return list_scans(limit=max(1, min(limit, 100)))
 
 
-@app.post("/api/v1/drift", response_model=DriftResult)
+@app.post("/api/v1/drift", response_model=DriftResult, dependencies=[Depends(verify_api_key)])
 def posture_drift(req: DriftRequest) -> DriftResult:
     """Compare two persisted scan snapshots for posture regression or improvement."""
     try:
@@ -215,7 +241,7 @@ def posture_drift(req: DriftRequest) -> DriftResult:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/blast-radius", response_model=BlastRadiusResult)
+@app.post("/api/v1/blast-radius", response_model=BlastRadiusResult, dependencies=[Depends(verify_api_key)])
 def blast_radius(req: BlastRadiusRequest) -> BlastRadiusResult:
     """Simulate compromise of a single node and return its blast radius."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)
@@ -225,7 +251,7 @@ def blast_radius(req: BlastRadiusRequest) -> BlastRadiusResult:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/simulate/breach", response_model=MultiBreachResult)
+@app.post("/api/v1/simulate/breach", response_model=MultiBreachResult, dependencies=[Depends(verify_api_key)])
 def multi_breach(req: MultiBreachRequest) -> MultiBreachResult:
     """Simulate simultaneous compromise of multiple nodes and lateral movement."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)
@@ -235,7 +261,7 @@ def multi_breach(req: MultiBreachRequest) -> MultiBreachResult:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/remediate", response_model=RemediationSimResult)
+@app.post("/api/v1/remediate", response_model=RemediationSimResult, dependencies=[Depends(verify_api_key)])
 def remediate(req: RemediateRequest) -> RemediationSimResult:
     """Simulate removing choke-point edges and return least-privilege policy diffs."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)

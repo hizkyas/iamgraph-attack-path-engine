@@ -1,0 +1,119 @@
+{
+  "id": null,
+  "uid": "iamgraph-posture-v1",
+  "title": "IAMGraph — Attack-Path & Posture Drift Cockpit",
+  "tags": ["iamgraph", "security", "ciem", "kubernetes"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Critical Attack Paths (Latest Scan)",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "iamgraph_critical_paths_last", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Crown Jewels Exposed (Latest Scan)",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "iamgraph_crown_jewels_exposed_last", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "gauge",
+      "title": "Mean Risk Score (0-100)",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "iamgraph_mean_risk_score_last", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 40 },
+              { "color": "red", "value": 70 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Total Graph Analyses",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "iamgraph_analyses_total", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Posture & Risk Trend Over Time",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "iamgraph_mean_risk_score_last", "legendFormat": "Mean Risk Score", "refId": "A" },
+        { "expr": "iamgraph_critical_paths_last", "legendFormat": "Critical Paths", "refId": "B" },
+        { "expr": "iamgraph_crown_jewels_exposed_last", "legendFormat": "Crown Jewels Exposed", "refId": "C" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Analyses, IaC Ingestions & SARIF Exports (rate/m)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "rate(iamgraph_analyses_total[1m]) * 60", "legendFormat": "Analyses / min", "refId": "A" },
+        { "expr": "rate(iamgraph_iac_ingestions_total[1m]) * 60", "legendFormat": "IaC Ingestions / min", "refId": "B" },
+        { "expr": "rate(iamgraph_sarif_exports_total[1m]) * 60", "legendFormat": "SARIF Exports / min", "refId": "C" },
+        { "expr": "rate(iamgraph_remediations_simulated_total[1m]) * 60", "legendFormat": "Remediations / min", "refId": "D" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HTTP Request Rate by Status Code",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(iamgraph_http_requests_total[1m])) * 60",
+          "legendFormat": "HTTP {{status}} / min",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

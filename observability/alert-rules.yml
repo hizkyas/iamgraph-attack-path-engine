@@ -1,0 +1,29 @@
+groups:
+  - name: iamgraph_security_posture
+    rules:
+      - alert: IAMGraphCriticalAttackPathsPresent
+        expr: iamgraph_critical_paths_last > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical IAM/Kubernetes attack paths detected"
+          description: "Latest IAMGraph scan reported {{ $value }} critical attack path(s) reaching crown jewels."
+
+      - alert: IAMGraphHighMeanRiskScore
+        expr: iamgraph_mean_risk_score_last >= 70
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "IAMGraph mean risk score >= 70"
+          description: "Latest IAMGraph scan mean risk score is {{ $value }}/100."
+
+      - alert: IAMGraphHigh5xxRate
+        expr: sum(rate(iamgraph_http_requests_total{status=~"5.."}[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated 5xx error rate on IAMGraph API"
+          description: "5xx request rate is {{ $value }} req/s over the last 5m."

@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: IAMGraph Dashboards
+    orgId: 1
+    folder: IAMGraph
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

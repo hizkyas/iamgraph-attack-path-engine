@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections import defaultdict
 from typing import Any
 
 import yaml
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 
@@ -60,12 +62,37 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-METRICS_STATE: dict[str, int] = {
+METRICS_LOCK = threading.Lock()
+METRICS_STATE: dict[str, Any] = {
     "analyses_total": 0,
     "attack_paths_detected_total": 0,
     "iac_ingestions_total": 0,
     "sarif_exports_total": 0,
+    "remediations_simulated_total": 0,
+    "critical_paths_last": 0,
+    "crown_jewels_exposed_last": 0,
+    "mean_risk_score_last": 0.0,
 }
+HTTP_REQUESTS_TOTAL: dict[tuple[str, str, int], int] = defaultdict(int)
+
+
+@app.middleware("http")
+async def track_http_metrics(request: Request, call_next):
+    response = await call_next(request)
+    with METRICS_LOCK:
+        HTTP_REQUESTS_TOTAL[(request.method, request.url.path, response.status_code)] += 1
+    return response
+
+
+def _record_report_metrics(report: AnalysisReport, *, is_iac: bool = False) -> None:
+    with METRICS_LOCK:
+        METRICS_STATE["analyses_total"] += 1
+        METRICS_STATE["attack_paths_detected_total"] += report.summary.attack_paths_count
+        METRICS_STATE["critical_paths_last"] = report.summary.critical_paths_count
+        METRICS_STATE["crown_jewels_exposed_last"] = report.summary.crown_jewels_exposed
+        METRICS_STATE["mean_risk_score_last"] = round(float(report.summary.mean_risk_score), 2)
+        if is_iac:
+            METRICS_STATE["iac_ingestions_total"] += 1
 
 
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
@@ -101,20 +128,39 @@ def health() -> dict[str, str]:
 @app.get("/metrics", response_class=PlainTextResponse)
 def metrics() -> str:
     """Prometheus-compatible exposition metrics."""
-    lines = [
-        "# HELP iamgraph_analyses_total Total graph analyses executed",
-        "# TYPE iamgraph_analyses_total counter",
-        f"iamgraph_analyses_total {METRICS_STATE['analyses_total']}",
-        "# HELP iamgraph_attack_paths_detected_total Total attack paths discovered",
-        "# TYPE iamgraph_attack_paths_detected_total counter",
-        f"iamgraph_attack_paths_detected_total {METRICS_STATE['attack_paths_detected_total']}",
-        "# HELP iamgraph_iac_ingestions_total Total Terraform/K8s/Cloud snapshots ingested",
-        "# TYPE iamgraph_iac_ingestions_total counter",
-        f"iamgraph_iac_ingestions_total {METRICS_STATE['iac_ingestions_total']}",
-        "# HELP iamgraph_sarif_exports_total Total SARIF 2.1.0 reports exported",
-        "# TYPE iamgraph_sarif_exports_total counter",
-        f"iamgraph_sarif_exports_total {METRICS_STATE['sarif_exports_total']}",
-    ]
+    with METRICS_LOCK:
+        lines = [
+            "# HELP iamgraph_analyses_total Total graph analyses executed",
+            "# TYPE iamgraph_analyses_total counter",
+            f"iamgraph_analyses_total {METRICS_STATE['analyses_total']}",
+            "# HELP iamgraph_attack_paths_detected_total Total attack paths discovered",
+            "# TYPE iamgraph_attack_paths_detected_total counter",
+            f"iamgraph_attack_paths_detected_total {METRICS_STATE['attack_paths_detected_total']}",
+            "# HELP iamgraph_iac_ingestions_total Total Terraform/K8s/Cloud snapshots ingested",
+            "# TYPE iamgraph_iac_ingestions_total counter",
+            f"iamgraph_iac_ingestions_total {METRICS_STATE['iac_ingestions_total']}",
+            "# HELP iamgraph_sarif_exports_total Total SARIF 2.1.0 reports exported",
+            "# TYPE iamgraph_sarif_exports_total counter",
+            f"iamgraph_sarif_exports_total {METRICS_STATE['sarif_exports_total']}",
+            "# HELP iamgraph_remediations_simulated_total Total remediation simulations executed",
+            "# TYPE iamgraph_remediations_simulated_total counter",
+            f"iamgraph_remediations_simulated_total {METRICS_STATE['remediations_simulated_total']}",
+            "# HELP iamgraph_critical_paths_last Critical attack paths in latest scan",
+            "# TYPE iamgraph_critical_paths_last gauge",
+            f"iamgraph_critical_paths_last {METRICS_STATE['critical_paths_last']}",
+            "# HELP iamgraph_crown_jewels_exposed_last Crown jewels exposed in latest scan",
+            "# TYPE iamgraph_crown_jewels_exposed_last gauge",
+            f"iamgraph_crown_jewels_exposed_last {METRICS_STATE['crown_jewels_exposed_last']}",
+            "# HELP iamgraph_mean_risk_score_last Mean risk score (0-100) in latest scan",
+            "# TYPE iamgraph_mean_risk_score_last gauge",
+            f"iamgraph_mean_risk_score_last {METRICS_STATE['mean_risk_score_last']}",
+            "# HELP iamgraph_http_requests_total Total HTTP requests by method, path, and status",
+            "# TYPE iamgraph_http_requests_total counter",
+        ]
+        for (method, path, code), count in sorted(HTTP_REQUESTS_TOTAL.items()):
+            lines.append(
+                f'iamgraph_http_requests_total{{method="{method}",path="{path}",status="{code}"}} {count}'
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -143,8 +189,7 @@ def analyze(req: AnalyzeRequest) -> AnalysisReport:
     env = _resolve_environment(req.scenario_id, req.custom_environment)
     report = analyze_environment(env)
     save_scan(report)
-    METRICS_STATE["analyses_total"] += 1
-    METRICS_STATE["attack_paths_detected_total"] += report.summary.attack_paths_count
+    _record_report_metrics(report)
     return report
 
 
@@ -185,9 +230,7 @@ def ingest_iac(req: IaCIngestRequest) -> AnalysisReport:
 
     report = analyze_environment(env)
     save_scan(report)
-    METRICS_STATE["iac_ingestions_total"] += 1
-    METRICS_STATE["analyses_total"] += 1
-    METRICS_STATE["attack_paths_detected_total"] += report.summary.attack_paths_count
+    _record_report_metrics(report, is_iac=True)
     return report
 
 
@@ -196,7 +239,8 @@ def export_sarif(req: AnalyzeRequest) -> dict[str, Any]:
     """Export attack-path findings as a SARIF 2.1.0 JSON report."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)
     report = analyze_environment(env)
-    METRICS_STATE["sarif_exports_total"] += 1
+    with METRICS_LOCK:
+        METRICS_STATE["sarif_exports_total"] += 1
     return export_report_sarif(report)
 
 
@@ -239,4 +283,6 @@ def multi_breach(req: MultiBreachRequest) -> MultiBreachResult:
 def remediate(req: RemediateRequest) -> RemediationSimResult:
     """Simulate removing choke-point edges and return least-privilege policy diffs."""
     env = _resolve_environment(req.scenario_id, req.custom_environment)
+    with METRICS_LOCK:
+        METRICS_STATE["remediations_simulated_total"] += 1
     return simulate_remediation(env, req.remove_edge_ids)

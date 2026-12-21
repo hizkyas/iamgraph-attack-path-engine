@@ -27,3 +27,16 @@ cd backend && python -m app.cli scan --format k8s_yaml --file manifest.yaml --fa
 # Frontend typecheck + production build
 cd frontend && npx tsc --noEmit && npm run build
 ```
+
+## Grafana & Prometheus Observability Stack
+
+1. Start the backend (`uvicorn app.main:app --port 8000` or `docker compose up backend`).
+2. Start Prometheus + auto-provisioned Grafana (`http://localhost:3001`, default `admin`/`admin`):
+   ```bash
+   docker compose -f docker-compose.observability.yml up
+   ```
+3. Populate live dashboard graphs with synthetic scans & remediations:
+   ```bash
+   python loadtests/traffic_gen.py --url http://localhost:8000 --rounds 12 --delay 1.0
+   ```
+   Dashboard & alert rules live in [`observability/`](observability/).

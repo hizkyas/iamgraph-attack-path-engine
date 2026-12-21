@@ -7,12 +7,15 @@ import json
 import sys
 from pathlib import Path
 
+import yaml
+
 from app.engine.analyzer import analyze_environment
 from app.engine.compliance import export_report_sarif
 from app.engine.iac_parser import (
     parse_aws_gaad_json,
     parse_k8s_yaml,
     parse_kubectl_json,
+    parse_terraform_hcl,
     parse_terraform_json,
 )
 
@@ -30,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     scan_p.add_argument(
         "--format",
         required=True,
-        choices=["terraform_json", "k8s_yaml", "aws_gaad_json", "kubectl_json"],
+        choices=["terraform_json", "terraform_hcl", "k8s_yaml", "aws_gaad_json", "kubectl_json"],
     )
     scan_p.add_argument("--file", required=True, help="Path to IaC or snapshot file")
     scan_p.add_argument(
@@ -45,21 +48,42 @@ def main(argv: list[str] | None = None) -> int:
     if args.command != "scan":
         return 1
 
-    raw = Path(args.file).read_text(encoding="utf-8")
-    if args.format == "k8s_yaml":
-        env = parse_k8s_yaml(raw)
-    elif args.format == "terraform_json":
-        env = parse_terraform_json(json.loads(raw))
-    elif args.format == "aws_gaad_json":
-        env = parse_aws_gaad_json(json.loads(raw))
-    else:
-        env = parse_kubectl_json(json.loads(raw))
+    target_path = Path(args.file)
+    if not target_path.is_file():
+        print(f"[IAMGraph] Error: input file not found: {target_path}", file=sys.stderr)
+        return 1
+
+    try:
+        raw = target_path.read_text(encoding="utf-8")
+        if args.format == "k8s_yaml":
+            env = parse_k8s_yaml(raw)
+        elif args.format == "terraform_hcl":
+            env = parse_terraform_hcl(raw)
+        else:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("JSON root must be an object")
+            if args.format == "terraform_json":
+                env = parse_terraform_json(payload)
+            elif args.format == "aws_gaad_json":
+                env = parse_aws_gaad_json(payload)
+            else:
+                env = parse_kubectl_json(payload)
+    except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
+        print(f"[IAMGraph] Error parsing {args.format} input: {exc}", file=sys.stderr)
+        return 1
+
+    if not env.get("nodes"):
+        print(f"[IAMGraph] Error: no supported IAM or Kubernetes RBAC resources found in {target_path}", file=sys.stderr)
+        return 1
 
     report = analyze_environment(env)
 
     if args.sarif:
+        sarif_path = Path(args.sarif)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
         sarif_doc = export_report_sarif(report)
-        Path(args.sarif).write_text(json.dumps(sarif_doc, indent=2), encoding="utf-8")
+        sarif_path.write_text(json.dumps(sarif_doc, indent=2), encoding="utf-8")
 
     print(
         f"[IAMGraph] Scenario={report.scenario_id} | Paths={report.summary.attack_paths_count} "

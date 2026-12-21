@@ -15,6 +15,12 @@ Production-grade **CNAPP / CIEM** security platform that compiles **Terraform JS
 
 ---
 
+## Supported Formats, Safety & Limitations
+
+- **Supported Input Formats:** `terraform_hcl` (`.tf`), `terraform_json`, `k8s_yaml`, `aws_gaad_json` (`aws iam get-account-authorization-details`), and `kubectl_json` (`kubectl get ... -o json`). Unsupported cloud providers (e.g., GCP/Azure) and runtime-only network/VPC controls are not modeled.
+- **Non-Destructive by Default:** Scanning, remediation simulation, Terraform HCL patches, and OPA/Rego generation are strictly read-only/advisory—IAMGraph never mutates live AWS IAM or Kubernetes cluster permissions. All generated patches require explicit human review before applying.
+- **Configuration & Limits:** Set `IAMGRAPH_API_KEY` to protect all analysis, ingestion, simulation, history, drift, and SARIF endpoints (`X-API-Key`). Override SQLite path with `IAMGRAPH_DB_PATH` and input limits with `IAMGRAPH_MAX_IAC_BYTES` (default 2 MB), `IAMGRAPH_MAX_NODES` (2,000), and `IAMGRAPH_MAX_EDGES` (10,000).
+
 ## Verification
 
 ```bash
